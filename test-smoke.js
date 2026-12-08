@@ -212,10 +212,12 @@ function getFutureDateByOffsetDays(days) {
     const cDetail1 = (await fetch(`${baseUrl}/api/contracts/${contractId1}`).then(r => r.json())).data;
     assert.strictEqual(cDetail1.need_renewal, 1, '合同应保存 need_renewal=1');
     assert.strictEqual(cDetail1.counterparties.length, 2, '应完整保存 2 个对方单位');
-    assert.strictEqual(cDetail1.counterparties[0].tax_rate, '*6%、9%', '多税率应自动规范化为 *6%、9%');
-    assert.strictEqual(cDetail1.counterparties[0].bank_code, '102100000018', '开户行号应完整保存');
-    assert.strictEqual(cDetail1.counterparties.tax_rate, '6%', '单税率应自动补齐 %');
-    assert.strictEqual(cDetail1.counterparties.amount_excl_tax, 89622.64, '单税率应自动计算不含税价');
+
+    const [cpFirst, cpSecond] = cDetail1.counterparties;
+    assert.strictEqual(cpFirst.tax_rate, '*6%、9%', '多税率应自动规范化为 *6%、9%');
+    assert.strictEqual(cpFirst.bank_code, '102100000018', '开户行号应完整保存');
+    assert.strictEqual(cpSecond.tax_rate, '6%', '单税率应自动补齐 %');
+    assert.strictEqual(cpSecond.amount_excl_tax, 89622.64, '单税率应自动计算不含税价');
     console.log('✅ [6/25 通过] 一合同多乙方、智能多税率与不含税价自动推算验证成功');
 
     // ==================== 测试 7：到期日 >30天 显示“需续期/另签” 与 <=30天 显示“待续期/另签”动态分级测试 ====================
@@ -249,26 +251,27 @@ function getFutureDateByOffsetDays(days) {
     console.log('✅ [7/25 通过] 到期日 >30天【需续期/另签】与 <=30天【待续期/另签】智能分级验证成功');
 
     // ==================== 测试 8：表头字段筛选 + 表头字段排序直通“导出当前筛选 Excel”验证 ====================
-    // 当表头筛选 contract_type = '采购' 时，导出当前筛选 Excel 只能包含 contractId2 那 1 条合同！
     const colFilterParam = encodeURIComponent(JSON.stringify({ contract_type: '采购' }));
     const filteredExcelRes = await fetch(`${baseUrl}/api/export/excel?col_filters=${colFilterParam}`);
     assert.strictEqual(filteredExcelRes.status, 200);
     const filteredWb = XLSX.read(Buffer.from(await filteredExcelRes.arrayBuffer()), { type: 'buffer' });
     const filteredWs = filteredWb.Sheets['合同台账'];
     const filteredAoa = XLSX.utils.sheet_to_json(filteredWs, { header: 1 });
+
     // 第1行标题，第2行表头，第3行数据 -> 总共只能有 3 行！
     assert.strictEqual(filteredAoa.length, 3, `表头筛选后导出的 Excel 行数应为 3 行（含标题和表头），实际为 ${filteredAoa.length}`);
-    assert.strictEqual(filteredAoa, 'HT-ABC-202605009', '表头筛选导出的合同编号必须精准匹配当前筛选结果');
-    assert.ok(String(filteredAoa).includes('[需续期/另签]'), `>30天的合同在Excel中应标记为 [需续期/另签]: ${filteredAoa}`);
+    assert.strictEqual(filteredWs['B3'].v, 'HT-ABC-202605009', '表头筛选导出的合同编号必须精准匹配当前筛选结果');
+    assert.ok(String(filteredWs['H3'].v).includes('[需续期/另签]'), `>30天的合同在Excel中应标记为 [需续期/另签]: ${filteredWs['H3'].v}`);
 
     // 测试采购立项表头筛选 has_contract = '否' 直通导出采购 Excel
     const procColFilterParam = encodeURIComponent(JSON.stringify({ has_contract: '否' }));
     const filteredProcExcelRes = await fetch(`${baseUrl}/api/procurements/export?col_filters=${procColFilterParam}`);
     assert.strictEqual(filteredProcExcelRes.status, 200);
     const filteredProcWb = XLSX.read(Buffer.from(await filteredProcExcelRes.arrayBuffer()), { type: 'buffer' });
-    const filteredProcAoa = XLSX.utils.sheet_to_json(filteredProcWb.Sheets['采购项目台账'], { header: 1 });
+    const filteredProcWs = filteredProcWb.Sheets['采购项目台账'];
+    const filteredProcAoa = XLSX.utils.sheet_to_json(filteredProcWs, { header: 1 });
     assert.strictEqual(filteredProcAoa.length, 3, '采购表头筛选后导出的 Excel 只应包含匹配的那 1 条记录');
-    assert.strictEqual(filteredProcAoa, 'LX20260410002');
+    assert.strictEqual(filteredProcWs['B3'].v, 'LX20260410002');
     console.log('✅ [8/25 通过] 表头字段筛选 & 排序与【导出当前筛选 Excel】100% 同步生效验证成功');
 
     // ==================== 测试 9：合同续期/另签状态一键完成 API 验证 ====================
@@ -306,8 +309,9 @@ function getFutureDateByOffsetDays(days) {
     assert.strictEqual(extraRelRes.success, true);
     assert.strictEqual(extraRelRes.related_files.length, 3, '补传后应有 3 份相关资料');
 
-    const toDeleteFileId = extraRelRes.related_files.id;
-    const delRelRes = await fetch(`${baseUrl}/api/contracts/${contractId1}/related-files/${toDeleteFileId}`, {
+    const thirdRelFile = extraRelRes.related_files.find(f => f.file_original_name === '验收单.txt');
+    assert.ok(thirdRelFile, '必须找到刚补传的验收单.txt');
+    const delRelRes = await fetch(`${baseUrl}/api/contracts/${contractId1}/related-files/${thirdRelFile.id}`, {
       method: 'DELETE'
     }).then(r => r.json());
     assert.strictEqual(delRelRes.success, true);
@@ -430,14 +434,14 @@ function getFutureDateByOffsetDays(days) {
     const styleCssCode = fs.readFileSync(path.join(__dirname, 'public', 'style.css'), 'utf8');
     const mainJsCode = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 
-    // [17] 检验合同关联采购下拉列表必须过滤 p.has_contract !== '是'
+    // 检验 17：合同关联采购下拉列表必须过滤 p.has_contract !== '是'
     assert.ok(
       appJsCode.includes("if (p.has_contract !== '是') return false;"),
       'populateProcDropdownInContractForm 必须仅允许 has_contract === "是" 的未关联采购项目出现'
     );
     console.log('✅ [17/25 通过] 合同关联采购下拉框仅展示【是否签合同为“是”且未关联】校验通过');
 
-    // [18] 检验 >30天显示“需续期/另签”与 <=30天显示“待续期/另签”双色区分
+    // 检验 18：>30天显示“需续期/另签”与 <=30天显示“待续期/另签”双色区分
     assert.ok(
       appJsCode.includes('📌 需续期/另签') && appJsCode.includes('⏳ 待续期/另签') && appJsCode.includes('diffDays <= 30'),
       '前端 renderContractExpiryCell 必须按 30 天阈值区分【需续期/另签】与【待续期/另签】'
@@ -448,49 +452,49 @@ function getFutureDateByOffsetDays(days) {
     );
     console.log('✅ [18/25 通过] 到期日 >30天【需续期/另签】与 <=30天【待续期/另签】不同颜色区分校验通过');
 
-    // [19] 检验点击完成续期/另签时必须弹窗二次确认防误触
+    // 检验 19：点击完成续期/另签时必须弹窗二次确认防误触
     assert.ok(
       appJsCode.includes('async function toggleContractRenewalQuick(') && appJsCode.includes('if (!confirm(confirmMsg)) return;'),
       'toggleContractRenewalQuick 必须包含 confirm 弹窗二次确认逻辑防止误触'
     );
     console.log('✅ [19/25 通过] 点击完成续期/另签弹窗二次确认防误触校验通过');
 
-    // [20] 检验无需续期合同到期变灰
+    // 检验 20：无需续期合同到期变灰
     assert.ok(
       appJsCode.includes('到期无需续') && appJsCode.includes('#e5e7eb'),
       '前端必须包含不需要续期的合同到期后变为灰色的渲染逻辑'
     );
     console.log('✅ [20/25 通过] 不需要续期的合同到期后颜色变灰校验通过');
 
-    // [21] 检验导出当前筛选 Excel 必须携带表头筛选参数 buildContractQueryParams(true) / buildProcQueryParams(true)
+    // 检验 21：导出当前筛选 Excel 必须携带表头筛选参数 buildContractQueryParams(true) / buildProcQueryParams(true)
     assert.ok(
       appJsCode.includes('buildContractQueryParams(true)') && appJsCode.includes('buildProcQueryParams(true)') && appJsCode.includes("p.set('col_filters'"),
       '前端导出当前筛选 Excel 必须将表头列筛选参数 col_filters 一并传给后端'
     );
     console.log('✅ [21/25 通过] 前端表头筛选参数直通 Excel 导出链路校验通过');
 
-    // [22] 检验类 Excel 点击表头字段名弹出筛选框
+    // 检验 22：类 Excel 点击表头字段名弹出筛选框
     assert.ok(
       appJsCode.includes('function openHeaderFilterMenu(') && indexHtmlCode.includes('openHeaderFilterMenu('),
       '前后端 HTML/JS 必须完整绑定类 Excel 表头点击筛选功能'
     );
     console.log('✅ [22/25 通过] 类 Excel 点击表头字段名弹出筛选菜单校验通过');
 
-    // [23] 检验录入界面按 Enter 结束当前输入框焦点（防误触自动保存）
+    // 检验 23：录入界面按 Enter 结束当前输入框焦点（防误触自动保存）
     assert.ok(
       appJsCode.includes('function bindEnterToBlurOnForms()') && appJsCode.includes('e.target.blur()'),
       '前端必须包含录入表单按 Enter 键失焦防误触提交逻辑'
     );
     console.log('✅ [23/25 通过] 录入表单按 Enter 结束输入焦点（防误触保存）校验通过');
 
-    // [24] 检验点击序号调序函数与事件绑定
+    // 检验 24：点击序号调序函数与事件绑定
     assert.ok(
       appJsCode.includes('function promptReorderSeq(') && appJsCode.includes("promptReorderSeq('contract'") && appJsCode.includes("promptReorderSeq('procurement'"),
       '合同与采购台账序号徽章必须绑定点击调序函数'
     );
     console.log('✅ [24/25 通过] 点击序号插队调序交互绑定校验通过');
 
-    // [25] 检验 Electron 主进程动态端口分配
+    // 检验 25：Electron 主进程动态端口分配
     assert.ok(mainJsCode.includes('startServer(0,'), 'main.js 必须使用动态端口启动后台服务');
     console.log('✅ [25/25 通过] Electron 主进程动态端口防冲突启动机制校验通过');
 
