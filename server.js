@@ -46,10 +46,6 @@ function sanitizeFileToken(str, maxLen = 85) {
     .slice(0, maxLen) || 'UNNAMED';
 }
 
-/**
- * 构建规范化的基础标识前缀：序号_编号_名称
- * 例如：2026-001_HT-ABC-202603003_ABC公司年度物流配送服务合同
- */
 function buildStandardBaseTitle(seqNo, codeNo, itemName) {
   const s = sanitizeFileToken(seqNo || '0000-000', 15);
   const c = sanitizeFileToken(codeNo || 'NO', 35);
@@ -57,16 +53,10 @@ function buildStandardBaseTitle(seqNo, codeNo, itemName) {
   return `${s}_${c}_${n}`;
 }
 
-/**
- * 合同其他相关资料专属文件夹名称：序号_合同编号_合同名称_其他合同附件
- */
 function buildContractRelatedFolderName(seqNo, contractNo, contractName) {
   return `${buildStandardBaseTitle(seqNo, contractNo, contractName)}_其他合同附件`;
 }
 
-/**
- * 采购立项相关资料专属文件夹名称：序号_立项编号_项目名称_立项资料
- */
 function buildProcurementFolderName(seqNo, procurementNo, projectName) {
   return `${buildStandardBaseTitle(seqNo, procurementNo, projectName)}_立项资料`;
 }
@@ -80,10 +70,6 @@ function getLocalTodayStr() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/**
- * 服务端智能税率规范化：
- * 单税率 "6" -> "6%"；多税率 "6，9" -> "*6%、9%"
- */
 function normalizeSmartTaxRateServer(raw) {
   const str = String(raw ?? '').trim();
   if (!str) return '';
@@ -203,6 +189,8 @@ db.exec(`
     start_date TEXT NOT NULL,
     expiry_date TEXT NOT NULL,
     status TEXT DEFAULT '生效中',
+    need_renewal INTEGER DEFAULT 0,
+    renewal_status TEXT DEFAULT '无',
     summary TEXT DEFAULT '',
     perf_bond_amount REAL DEFAULT 0,
     perf_bond_status TEXT DEFAULT '无',
@@ -269,6 +257,8 @@ const existingContractCols = db.prepare(`PRAGMA table_info(contracts)`).all().ma
 const alterContractCols = [
   ['seq_no', "TEXT DEFAULT '2026-001'"],
   ['manual_order', 'INTEGER DEFAULT 0'],
+  ['need_renewal', 'INTEGER DEFAULT 0'],
+  ['renewal_status', "TEXT DEFAULT '无'"],
   ['counterparties_json', "TEXT DEFAULT '[]'"],
   ['procurement_id', 'INTEGER DEFAULT NULL'],
   ['remark', "TEXT DEFAULT ''"]
@@ -365,7 +355,7 @@ function getDynamicContractStatusPairServer() {
   return { activeLabel, expiredLabel };
 }
 
-// ==================== 4. 局域网安全口令鉴权中间件（修复动态端口实时同步） ====================
+// ==================== 4. 局域网安全口令鉴权中间件 ====================
 function getLanSecurityConfig() {
   try {
     const row = db.prepare(`SELECT value FROM app_settings WHERE key = 'lan_security'`).get();
@@ -518,6 +508,19 @@ function normalizeSmartDateStr(raw) {
   return str;
 }
 
+function normalizeRenewalFields(needRenewalRaw, renewalStatusRaw) {
+  const isNeed = needRenewalRaw === 1 || needRenewalRaw === '1' || needRenewalRaw === true || needRenewalRaw === 'true' || needRenewalRaw === '是';
+  if (!isNeed) {
+    return { need_renewal: 0, renewal_status: '无' };
+  }
+  const st = String(renewalStatusRaw || '').trim();
+  const isDone = st === '已续期/另签' || st === '已续签' || st === '已完成' || st === '1' || st === 'true';
+  return {
+    need_renewal: 1,
+    renewal_status: isDone ? '已续期/另签' : '待续期/另签'
+  };
+}
+
 function computeAutoContractStatus(inputStatus, expiryDateStr) {
   const { activeLabel, expiredLabel } = getDynamicContractStatusPairServer();
   const status = String(inputStatus || activeLabel).trim();
@@ -540,9 +543,6 @@ function autoRefreshExpiredContractsInDB() {
   `).run(expiredLabel, activeLabel, today);
 }
 
-/**
- * 将主合同扫描件自动规范化重命名为：uploads/序号_合同编号_合同名称.ext
- */
 function syncContractMainScanOnDisk(contractId) {
   const c = db.prepare(`SELECT id, seq_no, contract_no, contract_name, attachment_path FROM contracts WHERE id = ?`).get(contractId);
   if (!c || !c.attachment_path) return;
@@ -571,9 +571,6 @@ function syncContractMainScanOnDisk(contractId) {
   }
 }
 
-/**
- * 将合同其他资料所在的文件夹自动规范化为：uploads/related/序号_合同编号_合同名称_其他合同附件/
- */
 function syncContractRelatedFolderOnDisk(contractId) {
   const c = db.prepare(`SELECT id, seq_no, contract_no, contract_name FROM contracts WHERE id = ?`).get(contractId);
   if (!c) return;
@@ -618,9 +615,6 @@ function syncContractRelatedFolderOnDisk(contractId) {
   }
 }
 
-/**
- * 将采购立项资料所在的文件夹自动规范化为：uploads/procurement/序号_立项编号_项目名称_立项资料/
- */
 function syncProcurementFolderOnDisk(procId) {
   const p = db.prepare(`SELECT id, seq_no, procurement_no, project_name FROM procurement_projects WHERE id = ?`).get(procId);
   if (!p) return;
@@ -665,11 +659,6 @@ function syncProcurementFolderOnDisk(procId) {
   }
 }
 
-/**
- * 合同台账序号重排（统一为 YYYY-001）：
- * - 已手动排过序的条目（manual_order > 0）严格保持用户调整后的先后顺序；
- * - 新录入条目（manual_order = 0）排在同年份末尾，随后统一固化 manual_order = 1, 2, 3...
- */
 function recalculateAllSeqNos() {
   const all = db.prepare(`
     SELECT id, sign_date, contract_no, manual_order
@@ -701,10 +690,6 @@ function recalculateAllSeqNos() {
   }
 }
 
-/**
- * 采购立项台账序号重排（统一为 YYYY-001）：
- * - 同样支持 manual_order 永久记忆用户手动调整后的顺序
- */
 function recalculateAllProcurementSeqNos() {
   const all = db.prepare(`
     SELECT id, approval_date, procurement_no, manual_order
@@ -735,9 +720,6 @@ function recalculateAllProcurementSeqNos() {
   }
 }
 
-/**
- * 解析用户输入的序号（支持输入 "1"、"001" 或 "2026-001"）
- */
 function parseTargetSeqPosition(rawInput) {
   const str = String(rawInput || '').trim();
   if (!str) return null;
@@ -749,9 +731,6 @@ function parseTargetSeqPosition(rawInput) {
   return isNaN(num) ? null : num;
 }
 
-/**
- * 手动将指定合同调整到同年份的目标序号位置（其余条目自动顺延，并同步硬盘文件名）
- */
 function reorderContractSeqPosition(contractId, rawTargetSeq) {
   const targetNum = parseTargetSeqPosition(rawTargetSeq);
   if (!targetNum || targetNum < 1) {
@@ -795,9 +774,6 @@ function reorderContractSeqPosition(contractId, rawTargetSeq) {
   return db.prepare(`SELECT seq_no FROM contracts WHERE id = ?`).get(contractId)?.seq_no;
 }
 
-/**
- * 手动将指定采购立项调整到同年份的目标序号位置（其余条目自动顺延，并同步硬盘文件夹名）
- */
 function reorderProcurementSeqPosition(procId, rawTargetSeq) {
   const targetNum = parseTargetSeqPosition(rawTargetSeq);
   if (!targetNum || targetNum < 1) {
@@ -845,7 +821,7 @@ recalculateAllSeqNos();
 recalculateAllProcurementSeqNos();
 autoRefreshExpiredContractsInDB();
 
-// ==================== 6. 合同与采购编号自动生成引擎（支持夹心自定义段） ====================
+// ==================== 6. 合同与采购编号自动生成引擎 ====================
 function getRuleFromSetting(key, fallback) {
   try {
     const row = db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(key);
@@ -1371,8 +1347,12 @@ function hydrateContractRow(row) {
     linked_procurement = { ...procRow, files: procFiles };
   }
 
+  const normRenewal = normalizeRenewalFields(row.need_renewal, row.renewal_status);
+
   return {
     ...row,
+    need_renewal: normRenewal.need_renewal,
+    renewal_status: normRenewal.renewal_status,
     counterparties: parties,
     related_files,
     linked_procurement
@@ -1566,6 +1546,10 @@ function buildContractWorksheet(rows) {
     const relFiles = c.related_files || [];
     const scanFileName = c.attachment_path ? path.basename(c.attachment_path) : '';
 
+    const expiryCellText = c.need_renewal
+      ? `${c.expiry_date || ''}\n[${c.renewal_status || '待续期/另签'}]`
+      : (c.expiry_date || '');
+
     parties.forEach((cp, pIdx) => {
       const combinedRemark = [cp.remark, c.remark].filter(Boolean).join('\n');
       const rowData = [
@@ -1576,7 +1560,7 @@ function buildContractWorksheet(rows) {
         c.our_entity || '',
         c.sign_date || '',
         c.start_date || '',
-        c.expiry_date || '',
+        expiryCellText,
         c.status || '',
         cp.summary || '',
         cp.company_name || '',
@@ -1630,7 +1614,7 @@ function buildContractWorksheet(rows) {
 
   ws['!cols'] = [
     { wch: 11 }, { wch: 18 }, { wch: 18 }, { wch: 8 },  { wch: 14 },
-    { wch: 11 }, { wch: 11 }, { wch: 11 }, { wch: 9 },
+    { wch: 11 }, { wch: 11 }, { wch: 14 }, { wch: 9 },
     { wch: 28 }, { wch: 16 }, { wch: 18 },
     { wch: 9 },  { wch: 13 }, { wch: 18 }, { wch: 19 }, { wch: 18 }, { wch: 14 },
     { wch: 13 }, { wch: 13 }, { wch: 10 }, { wch: 15 }, { wch: 7 },
@@ -1892,7 +1876,7 @@ app.get('/api/export/combined', (req, res) => {
   }
 });
 
-// ==================== 12. 合同管理 CRUD、手动调序与解绑 API ====================
+// ==================== 12. 合同管理 CRUD、手动调序、快捷续期操作与解绑 API ====================
 app.get('/api/contracts', (req, res) => {
   try {
     const rows = queryFilteredContracts(req.query);
@@ -1913,6 +1897,29 @@ app.post('/api/contracts/:id/reorder', (req, res) => {
     const id = Number(req.params.id);
     const newSeq = reorderContractSeqPosition(id, req.body?.target_seq);
     res.json({ success: true, seq_no: newSeq });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/contracts/:id/renewal', (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const row = db.prepare(`SELECT id, need_renewal, renewal_status FROM contracts WHERE id = ?`).get(id);
+    if (!row) return res.status(404).json({ success: false, message: '未找到该合同' });
+
+    const b = req.body || {};
+    let nextNeed = b.need_renewal !== undefined ? b.need_renewal : row.need_renewal;
+    let nextStatus = b.renewal_status !== undefined ? b.renewal_status : (row.renewal_status === '已续期/另签' ? '待续期/另签' : '已续期/另签');
+
+    const norm = normalizeRenewalFields(nextNeed, nextStatus);
+    db.prepare(`
+      UPDATE contracts
+      SET need_renewal = ?, renewal_status = ?, updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(norm.need_renewal, norm.renewal_status, id);
+
+    res.json({ success: true, ...norm });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
   }
@@ -1948,6 +1955,7 @@ app.post('/api/contracts', contractUploadFields, (req, res) => {
     const startDate = normalizeSmartDateStr(b.start_date);
     const expiryDate = normalizeSmartDateStr(b.expiry_date);
     const autoStatus = computeAutoContractStatus(b.status, expiryDate);
+    const normRenewal = normalizeRenewalFields(b.need_renewal, b.renewal_status);
 
     let newId = null;
     let finalContractNo = '';
@@ -1970,7 +1978,7 @@ app.post('/api/contracts', contractUploadFields, (req, res) => {
           counterparty, credit_code, contact_person, contact_phone,
           bank_account_name, bank_account_no, bank_name,
           amount, tax_rate, amount_excl_tax, invoice_type, currency,
-          sign_date, start_date, expiry_date, status, summary,
+          sign_date, start_date, expiry_date, status, need_renewal, renewal_status, summary,
           perf_bond_amount, perf_bond_status, perf_bond_return_date,
           warranty_bond_amount, warranty_bond_status, warranty_bond_expiry_date,
           counterparties_json, attachment_path, attachment_original_name, procurement_id, remark
@@ -1979,7 +1987,7 @@ app.post('/api/contracts', contractUploadFields, (req, res) => {
           @counterparty, @credit_code, @contact_person, @contact_phone,
           @bank_account_name, @bank_account_no, @bank_name,
           @amount, @tax_rate, @amount_excl_tax, @invoice_type, @currency,
-          @sign_date, @start_date, @expiry_date, @status, @summary,
+          @sign_date, @start_date, @expiry_date, @status, @need_renewal, @renewal_status, @summary,
           @perf_bond_amount, @perf_bond_status, @perf_bond_return_date,
           @warranty_bond_amount, @warranty_bond_status, @warranty_bond_expiry_date,
           @counterparties_json, @attachment_path, @attachment_original_name, @procurement_id, @remark
@@ -2007,6 +2015,8 @@ app.post('/api/contracts', contractUploadFields, (req, res) => {
         start_date: startDate,
         expiry_date: expiryDate,
         status: autoStatus,
+        need_renewal: normRenewal.need_renewal,
+        renewal_status: normRenewal.renewal_status,
         summary: parties.map(p => p.summary).filter(Boolean).join('\n'),
         perf_bond_amount: first.perf_bond_amount || 0,
         perf_bond_status: first.perf_bond_status || '无',
@@ -2068,7 +2078,11 @@ app.put('/api/contracts/:id', contractUploadFields, (req, res) => {
     const expiryDate = normalizeSmartDateStr(b.expiry_date);
     const autoStatus = computeAutoContractStatus(b.status, expiryDate);
 
-    // 若签订年份发生跨年变更，则将该条目的 manual_order 重置为 0，使其排入新年份末尾
+    const normRenewal = normalizeRenewalFields(
+      b.need_renewal !== undefined ? b.need_renewal : old.need_renewal,
+      b.renewal_status !== undefined ? b.renewal_status : old.renewal_status
+    );
+
     const oldYear = (old.sign_date && old.sign_date.slice(0, 4)) || '';
     const newYear = (signDate && signDate.slice(0, 4)) || '';
     const nextManualOrder = oldYear === newYear ? (old.manual_order || 0) : 0;
@@ -2104,6 +2118,8 @@ app.put('/api/contracts/:id', contractUploadFields, (req, res) => {
           start_date = @start_date,
           expiry_date = @expiry_date,
           status = @status,
+          need_renewal = @need_renewal,
+          renewal_status = @renewal_status,
           summary = @summary,
           perf_bond_amount = @perf_bond_amount,
           perf_bond_status = @perf_bond_status,
@@ -2141,6 +2157,8 @@ app.put('/api/contracts/:id', contractUploadFields, (req, res) => {
         start_date: startDate,
         expiry_date: expiryDate,
         status: autoStatus,
+        need_renewal: normRenewal.need_renewal,
+        renewal_status: normRenewal.renewal_status,
         summary: parties.map(p => p.summary).filter(Boolean).join('\n'),
         perf_bond_amount: first.perf_bond_amount || 0,
         perf_bond_status: first.perf_bond_status || '无',
