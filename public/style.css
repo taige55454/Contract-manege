@@ -11,7 +11,7 @@ body {
   font-size: 13px;
 }
 
-/* 顶部栏与模块切换器：改为清爽干净的浅色背景 */
+/* 顶部栏与模块切换器 */
 .app-header {
   background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
   color: #0f172a;
@@ -204,6 +204,18 @@ input:focus, select:focus, textarea:focus {
   padding-right: 2px;
 }
 
+/* 续期设置勾选栏 */
+.renewal-check-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  padding: 6px 10px;
+  min-height: 33px;
+}
+
 /* 夹心式 4 段编号构建器 */
 .segmented-no-wrapper {
   display: flex;
@@ -329,7 +341,7 @@ input:focus, select:focus, textarea:focus {
 .dropdown-content a:hover { background-color: #f3f4f6; }
 .dropdown:hover .dropdown-content { display: block; }
 
-/* 台账主表格：进一步紧凑收窄 + 自动换行 + 冻结前两列（序号+编号） */
+/* 台账主表格 */
 .table-container {
   padding: 10px 14px;
   overflow-x: auto;
@@ -369,6 +381,124 @@ input:focus, select:focus, textarea:focus {
   position: sticky;
   top: 0;
   z-index: 20;
+  user-select: none;
+}
+
+/* 可点击筛选的表头样式（类 Excel 体验） */
+.th-filterable {
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+.th-filterable:hover {
+  background: #e2e8f0 !important;
+  color: #1d4ed8;
+}
+.th-filter-icon {
+  font-size: 10px;
+  color: #64748b;
+  margin-left: 2px;
+  display: inline-block;
+}
+.th-filter-active {
+  background: #dbeafe !important;
+  color: #1e40af !important;
+}
+.th-filter-active .th-filter-icon {
+  color: #2563eb;
+  font-weight: 900;
+}
+
+/* 类 Excel 表头筛选悬浮弹窗 */
+.col-filter-popover {
+  position: fixed;
+  z-index: 3500;
+  width: 245px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.22);
+  padding: 10px;
+  font-size: 12px;
+  color: #1e293b;
+}
+
+.col-filter-header {
+  font-weight: 700;
+  color: #0f172a;
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.col-filter-sort-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.col-filter-sort-row button {
+  flex: 1;
+  padding: 4px 6px;
+  font-size: 11px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  cursor: pointer;
+  color: #334155;
+  font-weight: 600;
+}
+.col-filter-sort-row button:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.col-filter-search {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 5px 8px !important;
+  font-size: 12px !important;
+}
+
+.col-filter-list {
+  max-height: 210px;
+  overflow-y: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 5px;
+  background: #f8fafc;
+  padding: 4px;
+}
+
+.col-filter-item {
+  padding: 5px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #1e293b;
+  word-break: break-all;
+}
+.col-filter-item:hover {
+  background: #e0e7ff;
+  color: #1d4ed8;
+}
+.col-filter-item.active {
+  background: #2563eb;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.col-filter-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
 }
 
 /* 顶部表头前两列固定在左上角 */
@@ -401,7 +531,6 @@ input:focus, select:focus, textarea:focus {
   white-space: nowrap;
 }
 
-/* 履约摘要与备注列：给足宽度、完整自动换行显示，不截断 */
 .wrap-text-cell {
   white-space: pre-wrap;
   word-break: break-word;
@@ -432,6 +561,35 @@ input:focus, select:focus, textarea:focus {
   margin-top: 2px;
   line-height: 1.35;
   transition: all 0.2s;
+}
+
+/* 续期操作快捷小按钮 */
+.renewal-action-tag {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.15s;
+}
+.renewal-action-pending {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fdba74;
+}
+.renewal-action-pending:hover {
+  background: #ffedd5;
+}
+.renewal-action-done {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #6ee7b7;
+}
+.renewal-action-done:hover {
+  background: #d1fae5;
 }
 
 .tax-multi-chip {
