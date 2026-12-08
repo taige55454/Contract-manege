@@ -1,10 +1,17 @@
 /**
- * 企业合同与采购项目台账管理系统 - 前端交互核心引擎 (v2.5.5 极简清爽 + 点击序号直接调序版)
+ * 企业合同与采购项目台账管理系统 - 前端交互核心引擎
+ * (支持：点击序号插队调序 + 合同到期续期/另签勾选与无需续期到期灰色显示 + 类 Excel 点击表头字段名直接筛选)
  */
 
 let currentTab = 'contract';
 let contractsCache = [];
 let procurementsCache = [];
+
+// 类 Excel 表头列筛选与排序状态
+let contractColFilters = {};
+let procColFilters = {};
+let contractColSort = { col: '', dir: 'asc' };
+let procColSort = { col: '', dir: 'asc' };
 
 let defaultOurEntity = 'ABC公司';
 let contractRule = { prefix: 'HT-ABC-', default_mid: '', date_part: 'YYYYMM', seq_digits: 3, suffix: '', reset_yearly: true };
@@ -48,7 +55,7 @@ function getStatusBadgeClass(statusStr) {
   return 'badge-draft';
 }
 
-// ==================== 1. 鉴权请求封装、智能税率格式化与动态色彩渐变工具 ====================
+// ==================== 1. 鉴权请求封装、智能税率格式化与到期日颜色渲染工具 ====================
 function getLanToken() {
   return localStorage.getItem(LAN_TOKEN_KEY) || '';
 }
@@ -188,6 +195,9 @@ function pickDateToInput(pickerEl, targetInputId, isSignDate) {
   }
 }
 
+/**
+ * 渲染保证金/质保金到期日标签
+ */
 function renderDueChip(dateStr, isReturned = false) {
   if (!dateStr) return '<span style="color:#9ca3af;">-</span>';
   if (isReturned) {
@@ -222,7 +232,300 @@ function renderDueChip(dateStr, isReturned = false) {
   return `<span class="due-chip" style="background:hsl(142, 72%, ${safeBgLight}%);color:hsl(142, 82%, 24%);border:1px solid hsl(142, 65%, 76%);font-weight:500;">${escapeHtml(dateStr)} (${diffDays}天)</span>`;
 }
 
-// ==================== 2. 自定义下拉选项引擎（全部 8 项均采用原生 <select> 标准下拉） ====================
+/**
+ * 渲染【合同到期日】专属标签（融合“是否需续期/另签”与“无需续期到期变灰”规则）：
+ * 1. 若合同已终止 -> 绿色或灰色已结束
+ * 2. 若勾选了“需续期/另签”且状态为“已续期/另签” -> 绿色安全标签 + 可点击切换按钮
+ * 3. 若未勾选“需续期/另签”（即不需要续期）：
+ *    - 到期后（diffDays < 0）：直接变为清爽的灰色（#e5e7eb 浅灰底 + #6b7280 深灰字），不再显示刺眼的红色超期警报！
+ * 4. 若勾选了“需续期/另签”且为“待续期/另签”：
+ *    - 保持临期渐变与超期深红高亮提醒，并在下方提供一键标记为“✅ 已续期/另签”的快捷按钮！
+ */
+function renderContractExpiryCell(c) {
+  const dateStr = c.expiry_date;
+  if (!dateStr) return '<span style="color:#9ca3af;">-</span>';
+
+  const isContractTerminated = /终止|解除|作废|取消/.test(c.status || '');
+  if (isContractTerminated) {
+    return `<span class="due-chip" style="background:#e5e7eb;color:#6b7280;border:1px solid #d1d5db;">${escapeHtml(dateStr)} (已终止)</span>`;
+  }
+
+  const needRenewal = Number(c.need_renewal || 0) === 1;
+  const isRenewalDone = needRenewal && c.renewal_status === '已续期/另签';
+
+  const today = getLocalTodayStr();
+  const diffDays = Math.ceil((new Date(dateStr) - new Date(today)) / (86400 * 1000));
+
+  let dateChipHtml = '';
+  if (isNaN(diffDays)) {
+    dateChipHtml = `<span>${escapeHtml(dateStr)}</span>`;
+  } else if (isRenewalDone) {
+    dateChipHtml = `<span class="due-chip" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;">${escapeHtml(dateStr)} (已续/另签)</span>`;
+  } else if (diffDays < 0) {
+    if (!needRenewal) {
+      // 不需要续期的合同到期后：颜色改为灰色
+      dateChipHtml = `<span class="due-chip" style="background:#e5e7eb;color:#6b7280;border:1px solid #d1d5db;font-weight:500;">${escapeHtml(dateStr)} (到期无需续)</span>`;
+    } else {
+      const overDays = Math.abs(diffDays);
+      const bgLight = Math.max(30, 44 - Math.min(overDays, 45) * 0.3);
+      dateChipHtml = `<span class="due-chip" style="background:hsl(0, 84%, ${bgLight.toFixed(0)}%);color:#ffffff;font-weight:700;box-shadow:0 1px 3px rgba(185,28,28,0.35);">${escapeHtml(dateStr)} (超期${overDays}天)</span>`;
+    }
+  } else if (diffDays <= 90) {
+    const ratio = diffDays / 90;
+    const hue = Math.round(ratio * 135);
+    const sat = Math.round(92 - ratio * 18);
+    const bgLight = Math.round(76 + ratio * 16);
+    const borderLight = Math.round(bgLight - 14);
+    const textLight = Math.round(18 + ratio * 10);
+    const weight = diffDays <= 30 ? 700 : 600;
+    const tip = diffDays === 0 ? '今日到期!' : `${diffDays}天到期`;
+    dateChipHtml = `<span class="due-chip" style="background:hsl(${hue}, ${sat}%, ${bgLight}%);color:hsl(${hue}, 90%, ${textLight}%);border:1px solid hsl(${hue}, ${sat}%, ${borderLight}%);font-weight:${weight};">${escapeHtml(dateStr)} (${tip})</span>`;
+  } else {
+    const safeRatio = Math.min(1, (diffDays - 90) / 275);
+    const safeBgLight = Math.round(90 + safeRatio * 5);
+    dateChipHtml = `<span class="due-chip" style="background:hsl(142, 72%, ${safeBgLight}%);color:hsl(142, 82%, 24%);border:1px solid hsl(142, 65%, 76%);font-weight:500;">${escapeHtml(dateStr)} (${diffDays}天)</span>`;
+  }
+
+  let renewalActionHtml = '';
+  if (needRenewal) {
+    if (isRenewalDone) {
+      renewalActionHtml = `<div><span class="renewal-action-tag renewal-action-done" title="点击可切回【待续期/另签】状态" onclick="toggleContractRenewalQuick(${c.id}, '待续期/另签')">✅ 已续期/另签</span></div>`;
+    } else {
+      renewalActionHtml = `<div><span class="renewal-action-tag renewal-action-pending" title="点击一键标记为【已续期/另签】" onclick="toggleContractRenewalQuick(${c.id}, '已续期/另签')">🔄 待续期/另签 (点击完成)</span></div>`;
+    }
+  }
+
+  return `${dateChipHtml}${renewalActionHtml}`;
+}
+
+async function toggleContractRenewalQuick(contractId, nextRenewalStatus) {
+  try {
+    const res = await apiFetch(`/api/contracts/${contractId}/renewal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ need_renewal: 1, renewal_status: nextRenewalStatus })
+    });
+    const json = await res.json();
+    if (json.success) {
+      await loadContracts();
+      const detailModal = document.getElementById('detail_modal');
+      if (detailModal && !detailModal.classList.contains('hidden')) {
+        await openDetailModal('contract', contractId);
+      }
+    }
+  } catch (err) {
+    alert(err.message || '更新续期状态失败');
+  }
+}
+
+function onToggleNeedRenewalCheckbox() {
+  const needEl = document.getElementById('f_need_renewal');
+  const doneWrap = document.getElementById('f_renewal_done_wrap');
+  const doneEl = document.getElementById('f_renewal_done');
+  if (!needEl || !doneWrap) return;
+  if (needEl.checked) {
+    doneWrap.classList.remove('hidden');
+  } else {
+    doneWrap.classList.add('hidden');
+    if (doneEl) doneEl.checked = false;
+  }
+}
+
+// ==================== 2. 类 Excel 点击表头字段名直接下拉筛选与排序引擎 ====================
+function extractContractColValues(row, col) {
+  const parties = (row.counterparties && row.counterparties.length > 0) ? row.counterparties : [{}];
+  switch (col) {
+    case 'seq_no': return [row.seq_no || ''];
+    case 'contract_no': return [row.contract_no || ''];
+    case 'contract_name': return [row.contract_name || ''];
+    case 'contract_type': return [row.contract_type || ''];
+    case 'our_entity': return [row.our_entity || ''];
+    case 'sign_date': return [row.sign_date || ''];
+    case 'start_date': return [row.start_date || ''];
+    case 'expiry_date': {
+      const tags = [row.expiry_date || ''];
+      if (Number(row.need_renewal) === 1) {
+        tags.push('需续期/另签');
+        tags.push(row.renewal_status || '待续期/另签');
+      } else {
+        tags.push('无需续期');
+      }
+      return tags.filter(Boolean);
+    }
+    case 'status': return [row.status || ''];
+    case 'summary': return parties.map(p => p.summary || '').filter(Boolean);
+    case 'company_name': return parties.map(p => p.company_name || '').filter(Boolean);
+    case 'contact_person': return parties.map(p => p.contact_person || '').filter(Boolean);
+    case 'bank_name': return parties.map(p => p.bank_name || '').filter(Boolean);
+    case 'tax_rate': return parties.map(p => formatSmartTaxRate(p.tax_rate) || '').filter(Boolean);
+    case 'invoice_type': return parties.map(p => p.invoice_type || '').filter(Boolean);
+    case 'currency': return parties.map(p => p.currency || 'CNY').filter(Boolean);
+    case 'perf_bond_status': return parties.map(p => Number(p.perf_bond_amount || 0) > 0 ? (p.perf_bond_status || '未退') : '无');
+    case 'warranty_bond_status': return parties.map(p => Number(p.warranty_bond_amount || 0) > 0 ? (p.warranty_bond_status || '未退') : '无');
+    case 'remark': return [row.remark, ...parties.map(p => p.remark)].filter(Boolean);
+    default: return [String(row[col] ?? '')];
+  }
+}
+
+function extractProcColValues(row, col) {
+  return [String(row[col] ?? '').trim() || '-'];
+}
+
+function applyClientHeaderFiltersAndSort(mode, sourceList) {
+  const filters = mode === 'contract' ? contractColFilters : procColFilters;
+  const sortCfg = mode === 'contract' ? contractColSort : procColSort;
+  const extractor = mode === 'contract' ? extractContractColValues : extractProcColValues;
+
+  let result = (sourceList || []).filter(row => {
+    for (const [col, filterVal] of Object.entries(filters)) {
+      if (!filterVal) continue;
+      const vals = extractor(row, col);
+      const matched = vals.some(v => v === filterVal || String(v).toLowerCase().includes(String(filterVal).toLowerCase()));
+      if (!matched) return false;
+    }
+    return true;
+  });
+
+  if (sortCfg.col) {
+    const dirFactor = sortCfg.dir === 'desc' ? -1 : 1;
+    result = [...result].sort((a, b) => {
+      const va = (extractor(a, sortCfg.col)[0] || '');
+      const vb = (extractor(b, sortCfg.col)[0] || '');
+      return String(va).localeCompare(String(vb), 'zh-CN', { numeric: true }) * dirFactor;
+    });
+  }
+
+  return result;
+}
+
+function updateHeaderFilterActiveIcons() {
+  document.querySelectorAll('#view_contract th.th-filterable').forEach(th => {
+    const col = th.getAttribute('data-col');
+    const isFiltered = Boolean(col && contractColFilters[col]);
+    const isSorted = Boolean(col && contractColSort.col === col);
+    th.classList.toggle('th-filter-active', isFiltered || isSorted);
+  });
+  document.querySelectorAll('#view_procurement th.th-filterable').forEach(th => {
+    const col = th.getAttribute('data-pcol');
+    const isFiltered = Boolean(col && procColFilters[col]);
+    const isSorted = Boolean(col && procColSort.col === col);
+    th.classList.toggle('th-filter-active', isFiltered || isSorted);
+  });
+}
+
+function closeHeaderFilterMenu() {
+  const pop = document.getElementById('excel_col_filter_popover');
+  if (pop) pop.classList.add('hidden');
+}
+
+function openHeaderFilterMenu(event, mode, col, title) {
+  event.stopPropagation();
+  const pop = document.getElementById('excel_col_filter_popover');
+  if (!pop) return;
+
+  const sourceList = mode === 'contract' ? contractsCache : procurementsCache;
+  const filters = mode === 'contract' ? contractColFilters : procColFilters;
+  const extractor = mode === 'contract' ? extractContractColValues : extractProcColValues;
+  const currentVal = filters[col] || '';
+
+  const valueCountMap = new Map();
+  (sourceList || []).forEach(row => {
+    const vals = extractor(row, col);
+    const uniqueInRow = Array.from(new Set(vals.map(v => String(v || '').trim()).filter(Boolean)));
+    if (uniqueInRow.length === 0) {
+      valueCountMap.set('-', (valueCountMap.get('-') || 0) + 1);
+    } else {
+      uniqueInRow.forEach(v => {
+        valueCountMap.set(v, (valueCountMap.get(v) || 0) + 1);
+      });
+    }
+  });
+
+  const uniqueValues = Array.from(valueCountMap.keys()).sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+
+  pop.innerHTML = `
+    <div class="col-filter-header">
+      <span>🔽 筛选：${escapeHtml(title)}</span>
+      <button type="button" class="close-btn" style="font-size:16px;" onclick="closeHeaderFilterMenu()">&times;</button>
+    </div>
+    <div class="col-filter-sort-row">
+      <button type="button" onclick="applyHeaderColSort('${mode}', '${col}', 'asc')">↑ 升序排列</button>
+      <button type="button" onclick="applyHeaderColSort('${mode}', '${col}', 'desc')">↓ 降序排列</button>
+    </div>
+    <input type="text" id="col_filter_kw_input" class="col-filter-search" placeholder="输入关键词筛选 ${escapeHtml(title)}..." value="${escapeHtml(currentVal)}" oninput="filterPopoverListItems(this.value)" onkeydown="if(event.key==='Enter'){applyHeaderColFilter('${mode}','${col}',this.value.trim());}" />
+    <div class="col-filter-list" id="col_filter_items_box">
+      <div class="col-filter-item ${!currentVal ? 'active' : ''}" onclick="applyHeaderColFilter('${mode}', '${col}', '')">
+        <span>（全部显示）</span>
+        <span>${(sourceList || []).length}</span>
+      </div>
+      ${uniqueValues.map(v => `
+        <div class="col-filter-item ${currentVal === v ? 'active' : ''}" data-item-val="${escapeHtml(v)}" onclick="applyHeaderColFilter('${mode}', '${col}', '${escapeJsStr(v)}')">
+          <span>${escapeHtml(v)}</span>
+          <span style="opacity:0.75;font-size:11px;">${valueCountMap.get(v)}</span>
+        </div>
+      `).join('')}
+    </div>
+    <div class="col-filter-footer">
+      <button type="button" class="btn btn-outline btn-sm" onclick="applyHeaderColFilter('${mode}', '${col}', '')">清除此列筛选</button>
+      <button type="button" class="btn btn-primary btn-sm" onclick="applyHeaderColFilter('${mode}', '${col}', document.getElementById('col_filter_kw_input').value.trim())">确定</button>
+    </div>
+  `;
+
+  pop.classList.remove('hidden');
+  const rect = event.currentTarget.getBoundingClientRect();
+  const popWidth = 245;
+  let left = rect.left;
+  if (left + popWidth > window.innerWidth - 12) {
+    left = Math.max(10, window.innerWidth - popWidth - 12);
+  }
+  const top = Math.min(rect.bottom + 4, window.innerHeight - 340);
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+
+  setTimeout(() => {
+    document.getElementById('col_filter_kw_input')?.focus();
+  }, 20);
+}
+
+function filterPopoverListItems(kw) {
+  const clean = String(kw || '').trim().toLowerCase();
+  document.querySelectorAll('#col_filter_items_box .col-filter-item[data-item-val]').forEach(el => {
+    const val = (el.getAttribute('data-item-val') || '').toLowerCase();
+    el.style.display = (!clean || val.includes(clean)) ? 'flex' : 'none';
+  });
+}
+
+function applyHeaderColFilter(mode, col, val) {
+  if (mode === 'contract') {
+    if (val) contractColFilters[col] = val;
+    else delete contractColFilters[col];
+    renderContractLedgerTable(contractsCache);
+  } else {
+    if (val) procColFilters[col] = val;
+    else delete procColFilters[col];
+    renderProcurementTable(procurementsCache);
+  }
+  updateHeaderFilterActiveIcons();
+  closeHeaderFilterMenu();
+}
+
+function applyHeaderColSort(mode, col, dir) {
+  if (mode === 'contract') {
+    contractColSort = { col, dir };
+    renderContractLedgerTable(contractsCache);
+  } else {
+    procColSort = { col, dir };
+    renderProcurementTable(procurementsCache);
+  }
+  updateHeaderFilterActiveIcons();
+  closeHeaderFilterMenu();
+}
+
+document.addEventListener('click', () => {
+  closeHeaderFilterMenu();
+});
+
+// ==================== 3. 自定义下拉选项引擎 ====================
 function populateSelectWithOptions(selectId, optionsArr, placeholderText = null, defaultSelectedVal = null) {
   const el = document.getElementById(selectId);
   if (!el) return;
@@ -379,7 +682,7 @@ async function restoreDefaultPresets() {
   }
 }
 
-// ==================== 3. 顶部双模块切换与初始化 ====================
+// ==================== 4. 顶部双模块切换与初始化 ====================
 function initYearDropdowns() {
   const curYear = new Date().getFullYear();
   const cYear = document.getElementById('filter_year');
@@ -391,6 +694,7 @@ function initYearDropdowns() {
 }
 
 async function switchModuleTab(tab) {
+  closeHeaderFilterMenu();
   currentTab = tab === 'procurement' ? 'procurement' : 'contract';
   document.getElementById('tab_btn_contract')?.classList.toggle('active', currentTab === 'contract');
   document.getElementById('tab_btn_procurement')?.classList.toggle('active', currentTab === 'procurement');
@@ -408,7 +712,7 @@ async function switchModuleTab(tab) {
   }
 }
 
-// ==================== 4. 内网协同安全锁与默认主体设置 ====================
+// ==================== 5. 内网协同安全锁与默认主体设置 ====================
 async function checkLanAuthStatus() {
   try {
     const res = await fetch('/api/lan-auth/status', {
@@ -546,7 +850,7 @@ async function saveOurEntityForm(e) {
   }
 }
 
-// ==================== 5. 合同与采购编号规则设置 ====================
+// ==================== 6. 合同与采购编号规则设置 ====================
 async function loadContractNoRuleSettings() {
   try {
     const res = await apiFetch('/api/settings/no-rule');
@@ -681,7 +985,7 @@ async function saveProcNoRuleForm(e) {
   }
 }
 
-// ==================== 6. 分段编号构建器实时同步逻辑 ====================
+// ==================== 7. 分段编号构建器实时同步逻辑 ====================
 function syncSegmentedContractNo() {
   if (isFreeContractNoMode) return;
   const pfx = document.getElementById('seg_prefix').textContent || '';
@@ -770,7 +1074,7 @@ function toggleFreeProcNoMode(forceFree) {
   document.getElementById('toggle_p_no_mode_btn').textContent = isFreeProcNoMode ? '🔢 切换分段自动编号' : '✏️ 切换自由手填';
 }
 
-// ==================== 7. 点击序号直接调序（选项 B：插队顺延 + 同步文件命名） ====================
+// ==================== 8. 点击序号直接调序（插队顺延 + 同步文件命名） ====================
 async function promptReorderSeq(mode, id, currentSeqNo, codeNo) {
   const parts = String(currentSeqNo || '').split('-');
   const yearPrefix = parts[0] || new Date().getFullYear();
@@ -809,7 +1113,7 @@ async function promptReorderSeq(mode, id, currentSeqNo, codeNo) {
   }
 }
 
-// ==================== 8. 合同管理台账主表渲染 ====================
+// ==================== 9. 合同管理台账主表渲染 ====================
 function buildContractQueryParams() {
   const p = new URLSearchParams();
   const no = document.getElementById('filter_no')?.value.trim();
@@ -852,14 +1156,20 @@ function resetFilters() {
     const el = document.getElementById(id);
     if (el) el.value = '';
   });
+  contractColFilters = {};
+  contractColSort = { col: '', dir: 'asc' };
+  updateHeaderFilterActiveIcons();
   loadContracts();
 }
 
-function renderContractLedgerTable(list) {
+function renderContractLedgerTable(rawList) {
   const tbody = document.getElementById('contract_tbody');
   if (!tbody) return;
+
+  const list = applyClientHeaderFiltersAndSort('contract', rawList);
+
   if (!list || list.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="30" class="text-center" style="padding:28px;color:#6b7280;">暂无合同台账数据</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="30" class="text-center" style="padding:28px;color:#6b7280;">暂无符合筛选条件的合同台账数据</td></tr>`;
     return;
   }
 
@@ -883,7 +1193,6 @@ function renderContractLedgerTable(list) {
       : `<a class="link-btn" style="font-size:12px;" href="javascript:void(0)" onclick="openDetailModal('contract', ${c.id})">+ 补传</a>`;
 
     const statusBadgeClass = getStatusBadgeClass(c.status);
-    const isContractTerminated = /终止|解除|作废|取消/.test(c.status || '');
 
     parties.forEach((cp, pIdx) => {
       const isLastInGroup = pIdx === span - 1;
@@ -899,7 +1208,7 @@ function renderContractLedgerTable(list) {
         <td rowspan="${span}" class="text-center">${escapeHtml(c.our_entity)}</td>
         <td rowspan="${span}" class="text-center">${escapeHtml(c.sign_date)}</td>
         <td rowspan="${span}" class="text-center">${escapeHtml(c.start_date)}</td>
-        <td rowspan="${span}" class="text-center">${renderDueChip(c.expiry_date, isContractTerminated)}</td>
+        <td rowspan="${span}" class="text-center">${renderContractExpiryCell(c)}</td>
         <td rowspan="${span}" class="text-center"><span class="badge ${statusBadgeClass}">${escapeHtml(c.status)}</span></td>
       ` : '';
 
@@ -960,7 +1269,7 @@ function renderContractLedgerTable(list) {
   tbody.innerHTML = htmlRows.join('');
 }
 
-// ==================== 9. 合同新增/编辑弹窗与对方单位卡片（极简清爽版） ====================
+// ==================== 10. 合同新增/编辑弹窗与对方单位卡片 ====================
 function removeCounterpartyCard(btnEl) {
   const container = document.getElementById('counterparties_container');
   if (!container) return;
@@ -1221,6 +1530,9 @@ async function openFormModal(editId = null) {
   const today = getLocalTodayStr();
   const { activeLabel } = getDynamicContractStatusPair();
 
+  const needRenewalEl = document.getElementById('f_need_renewal');
+  const renewalDoneEl = document.getElementById('f_renewal_done');
+
   if (!editId) {
     document.getElementById('form_id').value = '';
     document.getElementById('form_modal_title').textContent = '新增合同台账';
@@ -1230,6 +1542,10 @@ async function openFormModal(editId = null) {
     document.getElementById('f_expiry_date').value = `${new Date().getFullYear() + 1}-${today.slice(5)}`;
     const rmkEl = document.getElementById('f_remark');
     if (rmkEl) rmkEl.value = '';
+    if (needRenewalEl) needRenewalEl.checked = false;
+    if (renewalDoneEl) renewalDoneEl.checked = false;
+    onToggleNeedRenewalCheckbox();
+
     setSelectValueWithFallback('f_contract_type', (dropdownPresets.contract_types && dropdownPresets.contract_types[0]) || '采购');
     setSelectValueWithFallback('f_status', activeLabel);
     document.getElementById('seg_mid_custom_input').value = contractRule.default_mid || '';
@@ -1255,6 +1571,11 @@ async function openFormModal(editId = null) {
     document.getElementById('f_expiry_date').value = c.expiry_date;
     const rmkEl = document.getElementById('f_remark');
     if (rmkEl) rmkEl.value = c.remark || '';
+
+    if (needRenewalEl) needRenewalEl.checked = Number(c.need_renewal || 0) === 1;
+    if (renewalDoneEl) renewalDoneEl.checked = c.renewal_status === '已续期/另签';
+    onToggleNeedRenewalCheckbox();
+
     syncContractStatusByExpiryDate(c.expiry_date);
     const linkedProcId = c.procurement_id || (c.linked_procurement && c.linked_procurement.id) || null;
     await populateProcDropdownInContractForm(linkedProcId, c.id);
@@ -1280,6 +1601,12 @@ async function submitContractForm(e) {
     const cleanExpiry = parseSmartDateString(document.getElementById('f_expiry_date').value);
     syncContractStatusByExpiryDate(cleanExpiry);
 
+    const isNeedRenewal = document.getElementById('f_need_renewal')?.checked ? '1' : '0';
+    const isRenewalDone = document.getElementById('f_renewal_done')?.checked;
+    const renewalStatus = isNeedRenewal === '1'
+      ? (isRenewalDone ? '已续期/另签' : '待续期/另签')
+      : '无';
+
     const editId = document.getElementById('form_id').value;
     const fd = new FormData();
     fd.append('contract_no', document.getElementById('f_contract_no').value.trim());
@@ -1290,6 +1617,8 @@ async function submitContractForm(e) {
     fd.append('sign_date', parseSmartDateString(document.getElementById('f_sign_date').value));
     fd.append('start_date', parseSmartDateString(document.getElementById('f_start_date').value));
     fd.append('expiry_date', cleanExpiry);
+    fd.append('need_renewal', isNeedRenewal);
+    fd.append('renewal_status', renewalStatus);
     fd.append('procurement_id', document.getElementById('f_procurement_id').value || '');
     fd.append('remark', document.getElementById('f_remark')?.value.trim() || '');
     fd.append('counterparties_json', JSON.stringify(collectCounterpartiesFromDOM()));
@@ -1328,7 +1657,7 @@ async function deleteContractRecord(id, no) {
   }
 }
 
-// ==================== 10. 采购项目立项台账主表与表单逻辑 ====================
+// ==================== 11. 采购项目立项台账主表与表单逻辑 ====================
 function buildProcQueryParams() {
   const p = new URLSearchParams();
   const kw = document.getElementById('proc_filter_kw')?.value.trim();
@@ -1363,14 +1692,20 @@ function resetProcurementFilters() {
     const el = document.getElementById(id);
     if (el) el.value = '';
   });
+  procColFilters = {};
+  procColSort = { col: '', dir: 'asc' };
+  updateHeaderFilterActiveIcons();
   loadProcurements();
 }
 
-function renderProcurementTable(list) {
+function renderProcurementTable(rawList) {
   const tbody = document.getElementById('procurement_tbody');
   if (!tbody) return;
+
+  const list = applyClientHeaderFiltersAndSort('procurement', rawList);
+
   if (!list || list.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="19" class="text-center" style="padding:28px;color:#6b7280;">暂无采购立项数据</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="19" class="text-center" style="padding:28px;color:#6b7280;">暂无符合筛选条件的采购立项数据</td></tr>`;
     return;
   }
 
@@ -1594,7 +1929,7 @@ async function deleteProcRecord(id, no) {
   }
 }
 
-// ==================== 11. 全能详情与文件在线预览 / 一键解绑中心 ====================
+// ==================== 12. 全能详情与文件在线预览 / 一键解绑中心 ====================
 async function unbindInDetailModal(mode, id) {
   if (!confirm('确定解除绑定吗？')) return;
   const url = mode === 'contract'
@@ -1712,6 +2047,10 @@ async function openDetailModal(mode, id) {
       </div>
     `).join('');
 
+    const renewalDetailText = Number(c.need_renewal) === 1
+      ? `<span style="font-weight:700;color:${c.renewal_status === '已续期/另签' ? '#047857' : '#c2410c'};">${escapeHtml(c.renewal_status || '待续期/另签')}</span>`
+      : `<span style="color:#6b7280;">不需要续期</span>`;
+
     fieldsBox.innerHTML = `
       <div class="detail-card">
         <h4>📌 合同基础与对方单位信息</h4>
@@ -1720,6 +2059,7 @@ async function openDetailModal(mode, id) {
         <div class="detail-row"><span class="label">合同类型 / 状态</span><span class="val">${escapeHtml(c.contract_type)} / ${escapeHtml(c.status)}</span></div>
         <div class="detail-row"><span class="label">我方签约主体</span><span class="val">${escapeHtml(c.our_entity)}</span></div>
         <div class="detail-row"><span class="label">签订 / 履约 / 到期日</span><span class="val">${escapeHtml(c.sign_date)} / ${escapeHtml(c.start_date)} / ${escapeHtml(c.expiry_date)}</span></div>
+        <div class="detail-row"><span class="label">续期 / 另签设置</span><span class="val">${renewalDetailText}</span></div>
         ${c.remark ? `<div class="detail-row"><span class="label">合同公共备注</span><span class="val">${escapeHtml(c.remark)}</span></div>` : ''}
         ${partiesDetailHtml}
       </div>
@@ -1907,7 +2247,7 @@ function closeDetailModal() {
   if (box) box.innerHTML = '';
 }
 
-// ==================== 12. Excel 导出动作绑定 ====================
+// ==================== 13. Excel 导出动作绑定 ====================
 function exportExcel(mode) {
   const params = mode === 'all' ? new URLSearchParams({ mode: 'all' }) : buildContractQueryParams();
   window.location.href = withTokenUrl(`/api/export/excel?${params.toString()}`);
@@ -1922,12 +2262,13 @@ function exportCombinedWorkbook() {
   window.location.href = withTokenUrl('/api/export/combined');
 }
 
-// ==================== 13. 静默同步 ====================
+// ==================== 14. 静默同步 ====================
 function hasOpenModal() {
   const ids = [
     'lan_auth_overlay', 'lan_security_modal', 'presets_modal',
     'our_entity_modal', 'no_rule_modal', 'proc_no_rule_modal',
-    'form_modal', 'proc_form_modal', 'detail_modal'
+    'form_modal', 'proc_form_modal', 'detail_modal',
+    'excel_col_filter_popover'
   ];
   return ids.some(id => {
     const el = document.getElementById(id);
@@ -1958,7 +2299,7 @@ setInterval(() => {
   if (!document.hidden) silentSyncAll();
 }, 30000);
 
-// ==================== 14. 录入界面按 Enter 结束当前输入框焦点（防误触自动保存） ====================
+// ==================== 15. 录入界面按 Enter 结束当前输入框焦点（防误触自动保存） ====================
 function bindEnterToBlurOnForms() {
   ['contract_form', 'procurement_form'].forEach(formId => {
     const formEl = document.getElementById(formId);
@@ -1977,7 +2318,7 @@ function bindEnterToBlurOnForms() {
   });
 }
 
-// ==================== 15. 应用启动初始化 ====================
+// ==================== 16. 应用启动初始化 ====================
 async function initAppData() {
   await loadDropdownPresets();
   await loadOurEntitySetting();
