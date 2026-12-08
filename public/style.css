@@ -563,7 +563,7 @@ input:focus, select:focus, textarea:focus {
   transition: all 0.2s;
 }
 
-/* 续期操作快捷小按钮 */
+/* 续期操作快捷小按钮（按 >30天蓝色、<=30天橙红、已完成绿色 三色区分） */
 .renewal-action-tag {
   display: inline-block;
   margin-top: 3px;
@@ -575,14 +575,25 @@ input:focus, select:focus, textarea:focus {
   user-select: none;
   transition: all 0.15s;
 }
-.renewal-action-pending {
+/* 超过30天：蓝色提醒【需续期/另签】 */
+.renewal-action-normal {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #93c5fd;
+}
+.renewal-action-normal:hover {
+  background: #dbeafe;
+}
+/* 小于等于30天或已超期：橙红紧迫提醒【待续期/另签】 */
+.renewal-action-urgent, .renewal-action-pending {
   background: #fff7ed;
   color: #c2410c;
   border: 1px solid #fdba74;
 }
-.renewal-action-pending:hover {
+.renewal-action-urgent:hover, .renewal-action-pending:hover {
   background: #ffedd5;
 }
+/* 已完成续期/另签：绿色安全 */
 .renewal-action-done {
   background: #ecfdf5;
   color: #047857;
