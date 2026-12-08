@@ -479,7 +479,7 @@ function lanAuthGuard(req, res, next) {
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/api', lanAuthGuard);
 
-// ==================== 5. 智能日期解析、续期30天动态文案、年份序号重排与手动插队调序引擎 ====================
+// ==================== 5. 智能日期解析、续期30天分级标签、序号重排与插队调序引擎 ====================
 function normalizeSmartDateStr(raw) {
   const str = String(raw || '').trim();
   if (!str) return '';
@@ -522,24 +522,24 @@ function normalizeRenewalFields(needRenewalRaw, renewalStatusRaw) {
 }
 
 /**
- * 根据合同到期日距离今天的天数，动态返回未完成续期时的展示标签：
- * - 已完成：返回 "已续期/另签"
- * - 未完成且距离到期日 > 30 天：返回 "需续期/另签"
- * - 未完成且距离到期日 <= 30 天（含已过期）：返回 "待续期/另签"
+ * 动态计算合同的续期显示文案：
+ * - 若未勾选需续期 -> '无需续期'
+ * - 若已完成续期 -> '已续期/另签'
+ * - 若未完成续期：
+ *   - 距离到期日 > 30 天 -> '需续期/另签'
+ *   - 距离到期日 <= 30 天 -> '待续期/另签'
  */
-function getDynamicRenewalDisplayLabel(row) {
+function computeDynamicRenewalDisplayLabel(row) {
   if (Number(row.need_renewal || 0) !== 1) return '无需续期';
   if (row.renewal_status === '已续期/另签') return '已续期/另签';
-
   const exp = String(row.expiry_date || '').trim();
-  if (exp && /^\d{4}-\d{2}-\d{2}$/.test(exp)) {
-    const today = getLocalTodayStr();
-    const diffDays = Math.ceil((new Date(exp) - new Date(today)) / (86400 * 1000));
-    if (!isNaN(diffDays) && diffDays > 30) {
-      return '需续期/另签';
-    }
+  if (!exp) return '需续期/另签';
+  const today = getLocalTodayStr();
+  const diffDays = Math.ceil((new Date(exp) - new Date(today)) / (86400 * 1000));
+  if (!isNaN(diffDays) && diffDays <= 30) {
+    return '待续期/另签';
   }
-  return '待续期/另签';
+  return '需续期/另签';
 }
 
 function computeAutoContractStatus(inputStatus, expiryDateStr) {
@@ -1416,7 +1416,7 @@ function hydrateProcurementRow(row) {
   };
 }
 
-// ==================== 10. 查询过滤函数（含类 Excel 表头筛选与排序同步）与 Excel 导出构建器 ====================
+// ==================== 10. 查询过滤函数（支持表头列筛选 col_filters 与列排序 col_sort）与 Excel 导出构建器 ====================
 function extractContractColValuesServer(row, col) {
   const parties = (row.counterparties && row.counterparties.length > 0) ? row.counterparties : [{}];
   switch (col) {
@@ -1429,11 +1429,8 @@ function extractContractColValuesServer(row, col) {
     case 'start_date': return [row.start_date || ''];
     case 'expiry_date': {
       const tags = [row.expiry_date || ''];
-      if (Number(row.need_renewal) === 1) {
-        tags.push(getDynamicRenewalDisplayLabel(row));
-      } else {
-        tags.push('无需续期');
-      }
+      const dynLabel = computeDynamicRenewalDisplayLabel(row);
+      tags.push(dynLabel);
       return tags.filter(Boolean);
     }
     case 'status': return [row.status || ''];
@@ -1455,19 +1452,19 @@ function extractProcColValuesServer(row, col) {
   return [String(row[col] ?? '').trim() || '-'];
 }
 
-function applyHeaderColFiltersAndSortOnServer(rows, query, extractor) {
+function applyHeaderColFiltersAndSortServer(mode, rows, query = {}) {
   let result = rows;
+  const extractor = mode === 'contract' ? extractContractColValuesServer : extractProcColValuesServer;
+
   if (query.col_filters) {
     try {
-      const parsed = typeof query.col_filters === 'string' ? JSON.parse(query.col_filters) : query.col_filters;
-      if (parsed && typeof parsed === 'object') {
+      const filters = typeof query.col_filters === 'string' ? JSON.parse(query.col_filters) : query.col_filters;
+      if (filters && typeof filters === 'object') {
         result = result.filter(row => {
-          for (const [col, filterVal] of Object.entries(parsed)) {
+          for (const [col, filterVal] of Object.entries(filters)) {
             if (!filterVal) continue;
             const vals = extractor(row, col);
-            const cleanedVals = vals.map(v => String(v || '').trim()).filter(Boolean);
-            const effectiveVals = cleanedVals.length > 0 ? cleanedVals : ['-'];
-            const matched = effectiveVals.some(v => v === filterVal || v.toLowerCase().includes(String(filterVal).toLowerCase()));
+            const matched = vals.some(v => v === filterVal || String(v).toLowerCase().includes(String(filterVal).toLowerCase()));
             if (!matched) return false;
           }
           return true;
@@ -1476,14 +1473,16 @@ function applyHeaderColFiltersAndSortOnServer(rows, query, extractor) {
     } catch (e) {}
   }
 
-  if (query.col_sort_by && String(query.col_sort_by).trim()) {
+  if (query.col_sort_by) {
     const sortCol = String(query.col_sort_by).trim();
     const dirFactor = String(query.col_sort_dir || 'asc').toLowerCase() === 'desc' ? -1 : 1;
-    result = [...result].sort((a, b) => {
-      const va = (extractor(a, sortCol)[0] || '');
-      const vb = (extractor(b, sortCol)[0] || '');
-      return String(va).localeCompare(String(vb), 'zh-CN', { numeric: true }) * dirFactor;
-    });
+    if (sortCol) {
+      result = [...result].sort((a, b) => {
+        const va = (extractor(a, sortCol)[0] || '');
+        const vb = (extractor(b, sortCol)[0] || '');
+        return String(va).localeCompare(String(vb), 'zh-CN', { numeric: true }) * dirFactor;
+      });
+    }
   }
 
   return result;
@@ -1545,7 +1544,7 @@ function queryFilteredContracts(query = {}) {
 
   const rawRows = db.prepare(`SELECT * FROM contracts ${whereClause} ${orderClause}`).all(params);
   const hydrated = rawRows.map(hydrateContractRow);
-  return applyHeaderColFiltersAndSortOnServer(hydrated, query, extractContractColValuesServer);
+  return applyHeaderColFiltersAndSortServer('contract', hydrated, query);
 }
 
 function queryFilteredProcurements(query = {}) {
@@ -1580,7 +1579,7 @@ function queryFilteredProcurements(query = {}) {
 
   const rawRows = db.prepare(`SELECT * FROM procurement_projects ${whereClause} ${orderClause}`).all(params);
   const hydrated = rawRows.map(hydrateProcurementRow);
-  return applyHeaderColFiltersAndSortOnServer(hydrated, query, extractProcColValuesServer);
+  return applyHeaderColFiltersAndSortServer('procurement', hydrated, query);
 }
 
 function buildBorderSpec(isGroupBottom = false) {
@@ -1641,8 +1640,9 @@ function buildContractWorksheet(rows) {
     const relFiles = c.related_files || [];
     const scanFileName = c.attachment_path ? path.basename(c.attachment_path) : '';
 
+    const dynRenewalLabel = computeDynamicRenewalDisplayLabel(c);
     const expiryCellText = Number(c.need_renewal) === 1
-      ? `${c.expiry_date || ''}\n[${getDynamicRenewalDisplayLabel(c)}]`
+      ? `${c.expiry_date || ''}\n[${dynRenewalLabel}]`
       : (c.expiry_date || '');
 
     parties.forEach((cp, pIdx) => {
@@ -2502,4 +2502,190 @@ app.post('/api/procurements', upload.array('procurement_files', 30), (req, res) 
   }
 });
 
-app.put('/
+app.put('/api/procurements/:id', upload.array('procurement_files', 30), (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const old = db.prepare(`SELECT * FROM procurement_projects WHERE id = ?`).get(id);
+    if (!old) {
+      cleanupUploadedReqFiles(req);
+      return res.status(404).json({ success: false, message: '立项记录不存在' });
+    }
+
+    const b = req.body;
+    const files = req.files || [];
+    const approvalDate = normalizeSmartDateStr(b.approval_date);
+    const decisionDate = normalizeSmartDateStr(b.decision_date);
+    const completionDate = normalizeSmartDateStr(b.completion_date);
+
+    const oldYear = (old.approval_date && old.approval_date.slice(0, 4)) || '';
+    const newYear = (approvalDate && approvalDate.slice(0, 4)) || '';
+    const nextManualOrder = oldYear === newYear ? (old.manual_order || 0) : 0;
+
+    const updateProcTx = db.transaction(() => {
+      db.prepare(`UPDATE contracts SET procurement_id = NULL WHERE procurement_id = ?`).run(id);
+      if (old.contract_id) {
+        db.prepare(`UPDATE contracts SET procurement_id = NULL WHERE id = ?`).run(old.contract_id);
+      }
+
+      let targetContractId = b.contract_id ? Number(b.contract_id) : null;
+      let manualContractNo = String(b.contract_no_manual || '').trim();
+
+      if (targetContractId) {
+        const cRow = db.prepare(`SELECT id, contract_no FROM contracts WHERE id = ?`).get(targetContractId);
+        if (cRow) manualContractNo = cRow.contract_no;
+      } else if (manualContractNo) {
+        const cRow = db.prepare(`SELECT id FROM contracts WHERE contract_no = ?`).get(manualContractNo);
+        if (cRow) targetContractId = cRow.id;
+      }
+
+      if (targetContractId) {
+        db.prepare(`UPDATE procurement_projects SET contract_id = NULL, contract_no_manual = '', has_contract = '否' WHERE contract_id = ? AND id != ?`).run(targetContractId, id);
+      }
+
+      db.prepare(`
+        UPDATE procurement_projects SET
+          procurement_no = @procurement_no,
+          project_name = @project_name,
+          project_type = @project_type,
+          cost_department = @cost_department,
+          budget_amount = @budget_amount,
+          budget_subject = @budget_subject,
+          procurement_type = @procurement_type,
+          procurement_method = @procurement_method,
+          approval_date = @approval_date,
+          decision_date = @decision_date,
+          completion_date = @completion_date,
+          supplier_name = @supplier_name,
+          deal_amount = @deal_amount,
+          has_contract = @has_contract,
+          contract_id = @contract_id,
+          contract_no_manual = @contract_no_manual,
+          remark = @remark,
+          manual_order = @manual_order,
+          updated_at = datetime('now', 'localtime')
+        WHERE id = @id
+      `).run({
+        id,
+        procurement_no: (b.procurement_no || '').trim(),
+        project_name: (b.project_name || '').trim(),
+        project_type: b.project_type || '服务类项目',
+        cost_department: (b.cost_department || '').trim(),
+        budget_amount: Number(b.budget_amount || 0),
+        budget_subject: (b.budget_subject || '').trim(),
+        procurement_type: b.procurement_type || '小额零星采购',
+        procurement_method: (b.procurement_method || '合作谈判').trim(),
+        approval_date: approvalDate,
+        decision_date: decisionDate,
+        completion_date: completionDate,
+        supplier_name: (b.supplier_name || '').trim(),
+        deal_amount: Number(b.deal_amount || 0),
+        has_contract: targetContractId ? '是' : (b.has_contract || '否'),
+        contract_id: targetContractId,
+        contract_no_manual: manualContractNo,
+        remark: (b.remark || '').trim(),
+        manual_order: nextManualOrder
+      });
+
+      if (targetContractId) {
+        db.prepare(`UPDATE contracts SET procurement_id = ? WHERE id = ?`).run(id, targetContractId);
+      }
+
+      const fStmt = db.prepare(`
+        INSERT INTO procurement_files (procurement_id, file_path, file_original_name, file_size)
+        VALUES (?, ?, ?, ?)
+      `);
+      for (const pf of files) {
+        const relPath = path.relative(UPLOAD_DIR, pf.path).split(path.sep).join('/');
+        fStmt.run(id, relPath, decodeFilename(pf.originalname), pf.size || 0);
+      }
+
+      recalculateAllProcurementSeqNos();
+    });
+
+    updateProcTx();
+    res.json({ success: true });
+  } catch (err) {
+    cleanupUploadedReqFiles(req);
+    const msg = err.message.includes('UNIQUE') ? '该立项编号已存在，请勿重复' : err.message;
+    res.status(400).json({ success: false, message: msg });
+  }
+});
+
+app.post('/api/procurements/:id/files', upload.array('procurement_files', 30), (req, res) => {
+  try {
+    const old = db.prepare(`SELECT id FROM procurement_projects WHERE id = ?`).get(req.params.id);
+    if (!old) {
+      cleanupUploadedReqFiles(req);
+      return res.status(404).json({ success: false, message: '采购立项不存在' });
+    }
+    const files = req.files || [];
+    const fStmt = db.prepare(`
+      INSERT INTO procurement_files (procurement_id, file_path, file_original_name, file_size)
+      VALUES (?, ?, ?, ?)
+    `);
+    for (const pf of files) {
+      const relPath = path.relative(UPLOAD_DIR, pf.path).split(path.sep).join('/');
+      fStmt.run(old.id, relPath, decodeFilename(pf.originalname), pf.size || 0);
+    }
+    syncProcurementFolderOnDisk(old.id);
+    const allFiles = db.prepare(`SELECT * FROM procurement_files WHERE procurement_id = ? ORDER BY id ASC`).all(old.id);
+    res.json({ success: true, files: allFiles });
+  } catch (err) {
+    cleanupUploadedReqFiles(req);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.delete('/api/procurements/:id/files/:fileId', (req, res) => {
+  const fRow = db.prepare(`SELECT * FROM procurement_files WHERE id = ? AND procurement_id = ?`).get(req.params.fileId, req.params.id);
+  if (!fRow) return res.status(404).json({ success: false, message: '文件不存在' });
+  safeUnlinkUploadFile(fRow.file_path);
+  db.prepare(`DELETE FROM procurement_files WHERE id = ?`).run(fRow.id);
+  res.json({ success: true });
+});
+
+app.delete('/api/procurements/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const files = db.prepare(`SELECT * FROM procurement_files WHERE procurement_id = ?`).all(id);
+  for (const f of files) safeUnlinkUploadFile(f.file_path);
+  unbindContractAndProcurement({ procurementId: id });
+  db.prepare(`DELETE FROM procurement_projects WHERE id = ?`).run(id);
+  recalculateAllProcurementSeqNos();
+  res.json({ success: true });
+});
+
+// ==================== 14. 服务启动与优雅退出封装 ====================
+function startServer(port = PORT, host = '0.0.0.0') {
+  return new Promise((resolve, reject) => {
+    try {
+      const srv = app.listen(port, host, () => {
+        activeServer = srv;
+        const actualPort = srv.address().port;
+        currentListeningPort = actualPort;
+        console.log(`✅ 台账服务已启动: http://127.0.0.1:${actualPort}`);
+        resolve({
+          server: srv,
+          port: actualPort,
+          shutdown: () => new Promise(resClose => {
+            srv.close(() => {
+              try { db.close(); } catch (e) {}
+              resClose();
+            });
+          })
+        });
+      });
+      srv.on('error', reject);
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+if (require.main === module) {
+  startServer(PORT, '0.0.0.0').catch(err => {
+    console.error('启动失败:', err);
+    process.exit(1);
+  });
+}
+
+module.exports = { app, db, startServer };
