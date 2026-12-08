@@ -29,6 +29,9 @@
     </div>
   </div>
 
+  <!-- 类 Excel 表头点击弹出筛选菜单 -->
+  <div id="excel_col_filter_popover" class="col-filter-popover hidden" onclick="event.stopPropagation()"></div>
+
   <!-- 顶部导航与双模块切换栏 -->
   <header class="app-header">
     <div class="header-left-group">
@@ -154,32 +157,32 @@
       <table class="ledger-table">
         <thead>
           <tr>
-            <th style="width:70px;">序号</th>
-            <th style="width:112px;">合同编号</th>
-            <th style="width:115px;">合同名称</th>
-            <th style="width:50px;">类型</th>
-            <th style="width:88px;">我方签约主体</th>
-            <th style="width:80px;">签订日期</th>
-            <th style="width:80px;">开始履约日</th>
-            <th style="width:108px;">合同到期日</th>
-            <th style="width:62px;">状态</th>
-            <th style="width:200px;">履约摘要</th>
-            <th style="width:105px;">对方单位名称</th>
+            <th style="width:70px;" class="th-filterable" data-col="seq_no" onclick="openHeaderFilterMenu(event, 'contract', 'seq_no', '序号')">序号 <span class="th-filter-icon">▾</span></th>
+            <th style="width:112px;" class="th-filterable" data-col="contract_no" onclick="openHeaderFilterMenu(event, 'contract', 'contract_no', '合同编号')">合同编号 <span class="th-filter-icon">▾</span></th>
+            <th style="width:115px;" class="th-filterable" data-col="contract_name" onclick="openHeaderFilterMenu(event, 'contract', 'contract_name', '合同名称')">合同名称 <span class="th-filter-icon">▾</span></th>
+            <th style="width:56px;" class="th-filterable" data-col="contract_type" onclick="openHeaderFilterMenu(event, 'contract', 'contract_type', '合同类型')">类型 <span class="th-filter-icon">▾</span></th>
+            <th style="width:92px;" class="th-filterable" data-col="our_entity" onclick="openHeaderFilterMenu(event, 'contract', 'our_entity', '我方签约主体')">我方签约主体 <span class="th-filter-icon">▾</span></th>
+            <th style="width:82px;" class="th-filterable" data-col="sign_date" onclick="openHeaderFilterMenu(event, 'contract', 'sign_date', '签订日期')">签订日期 <span class="th-filter-icon">▾</span></th>
+            <th style="width:82px;" class="th-filterable" data-col="start_date" onclick="openHeaderFilterMenu(event, 'contract', 'start_date', '开始履约日')">开始履约日 <span class="th-filter-icon">▾</span></th>
+            <th style="width:115px;" class="th-filterable" data-col="expiry_date" onclick="openHeaderFilterMenu(event, 'contract', 'expiry_date', '合同到期日 / 续期')">合同到期日 <span class="th-filter-icon">▾</span></th>
+            <th style="width:66px;" class="th-filterable" data-col="status" onclick="openHeaderFilterMenu(event, 'contract', 'status', '合同状态')">状态 <span class="th-filter-icon">▾</span></th>
+            <th style="width:200px;" class="th-filterable" data-col="summary" onclick="openHeaderFilterMenu(event, 'contract', 'summary', '履约摘要')">履约摘要 <span class="th-filter-icon">▾</span></th>
+            <th style="width:110px;" class="th-filterable" data-col="company_name" onclick="openHeaderFilterMenu(event, 'contract', 'company_name', '对方单位名称')">对方单位名称 <span class="th-filter-icon">▾</span></th>
             <th style="width:110px;">统一信用代码</th>
-            <th style="width:60px;">联系人</th>
+            <th style="width:62px;" class="th-filterable" data-col="contact_person" onclick="openHeaderFilterMenu(event, 'contract', 'contact_person', '联系人')">联系人 <span class="th-filter-icon">▾</span></th>
             <th style="width:90px;">联系电话</th>
             <th style="width:105px;">收款账户名称</th>
             <th style="width:115px;">收款银行账号</th>
-            <th style="width:105px;">开户银行</th>
+            <th style="width:105px;" class="th-filterable" data-col="bank_name" onclick="openHeaderFilterMenu(event, 'contract', 'bank_name', '开户银行')">开户银行 <span class="th-filter-icon">▾</span></th>
             <th style="width:92px;">开户行号</th>
             <th style="width:86px;">含税金额</th>
             <th style="width:86px;">不含税价</th>
-            <th style="width:60px;">税率</th>
-            <th style="width:85px;">发票类型</th>
-            <th style="width:45px;">币种</th>
-            <th style="width:115px;">履约保证金</th>
-            <th style="width:115px;">质保金</th>
-            <th style="width:150px;">备注</th>
+            <th style="width:64px;" class="th-filterable" data-col="tax_rate" onclick="openHeaderFilterMenu(event, 'contract', 'tax_rate', '税率')">税率 <span class="th-filter-icon">▾</span></th>
+            <th style="width:88px;" class="th-filterable" data-col="invoice_type" onclick="openHeaderFilterMenu(event, 'contract', 'invoice_type', '发票类型')">发票类型 <span class="th-filter-icon">▾</span></th>
+            <th style="width:48px;" class="th-filterable" data-col="currency" onclick="openHeaderFilterMenu(event, 'contract', 'currency', '币种')">币种 <span class="th-filter-icon">▾</span></th>
+            <th style="width:115px;" class="th-filterable" data-col="perf_bond_status" onclick="openHeaderFilterMenu(event, 'contract', 'perf_bond_status', '履约保证金')">履约保证金 <span class="th-filter-icon">▾</span></th>
+            <th style="width:115px;" class="th-filterable" data-col="warranty_bond_status" onclick="openHeaderFilterMenu(event, 'contract', 'warranty_bond_status', '质保金')">质保金 <span class="th-filter-icon">▾</span></th>
+            <th style="width:150px;" class="th-filterable" data-col="remark" onclick="openHeaderFilterMenu(event, 'contract', 'remark', '备注')">备注 <span class="th-filter-icon">▾</span></th>
             <th style="width:85px; background:#eff6ff;">① 合同扫描件</th>
             <th style="width:105px; background:#fdf4ff;">② 关联采购</th>
             <th style="width:88px; background:#f0fdf4;">③ 其他资料</th>
@@ -223,23 +226,23 @@
       <table class="ledger-table">
         <thead>
           <tr>
-            <th style="width:70px;">序号</th>
-            <th style="width:100px;">项目立项编号</th>
-            <th style="width:125px;">项目名称</th>
-            <th style="width:82px;">立项类型</th>
-            <th style="width:92px;">费用承担部门</th>
+            <th style="width:70px;" class="th-filterable" data-pcol="seq_no" onclick="openHeaderFilterMenu(event, 'procurement', 'seq_no', '序号')">序号 <span class="th-filter-icon">▾</span></th>
+            <th style="width:100px;" class="th-filterable" data-pcol="procurement_no" onclick="openHeaderFilterMenu(event, 'procurement', 'procurement_no', '项目立项编号')">项目立项编号 <span class="th-filter-icon">▾</span></th>
+            <th style="width:125px;" class="th-filterable" data-pcol="project_name" onclick="openHeaderFilterMenu(event, 'procurement', 'project_name', '项目名称')">项目名称 <span class="th-filter-icon">▾</span></th>
+            <th style="width:86px;" class="th-filterable" data-pcol="project_type" onclick="openHeaderFilterMenu(event, 'procurement', 'project_type', '立项类型')">立项类型 <span class="th-filter-icon">▾</span></th>
+            <th style="width:96px;" class="th-filterable" data-pcol="cost_department" onclick="openHeaderFilterMenu(event, 'procurement', 'cost_department', '费用承担部门')">费用承担部门 <span class="th-filter-icon">▾</span></th>
             <th style="width:88px;">预算金额</th>
-            <th style="width:95px;">预算科目名称</th>
-            <th style="width:90px;">采购类型</th>
-            <th style="width:90px;">采购方式</th>
-            <th style="width:82px;">立项时间</th>
-            <th style="width:82px;">决策时间</th>
-            <th style="width:82px;">采购完成时间</th>
-            <th style="width:110px;">成交供应商全称</th>
+            <th style="width:98px;" class="th-filterable" data-pcol="budget_subject" onclick="openHeaderFilterMenu(event, 'procurement', 'budget_subject', '预算科目名称')">预算科目名称 <span class="th-filter-icon">▾</span></th>
+            <th style="width:92px;" class="th-filterable" data-pcol="procurement_type" onclick="openHeaderFilterMenu(event, 'procurement', 'procurement_type', '采购类型')">采购类型 <span class="th-filter-icon">▾</span></th>
+            <th style="width:92px;" class="th-filterable" data-pcol="procurement_method" onclick="openHeaderFilterMenu(event, 'procurement', 'procurement_method', '采购方式')">采购方式 <span class="th-filter-icon">▾</span></th>
+            <th style="width:84px;" class="th-filterable" data-pcol="approval_date" onclick="openHeaderFilterMenu(event, 'procurement', 'approval_date', '立项时间')">立项时间 <span class="th-filter-icon">▾</span></th>
+            <th style="width:84px;" class="th-filterable" data-pcol="decision_date" onclick="openHeaderFilterMenu(event, 'procurement', 'decision_date', '决策时间')">决策时间 <span class="th-filter-icon">▾</span></th>
+            <th style="width:84px;" class="th-filterable" data-pcol="completion_date" onclick="openHeaderFilterMenu(event, 'procurement', 'completion_date', '采购完成时间')">采购完成时间 <span class="th-filter-icon">▾</span></th>
+            <th style="width:112px;" class="th-filterable" data-pcol="supplier_name" onclick="openHeaderFilterMenu(event, 'procurement', 'supplier_name', '成交供应商全称')">成交供应商全称 <span class="th-filter-icon">▾</span></th>
             <th style="width:88px;">成交金额</th>
-            <th style="width:65px;">是否签合同</th>
+            <th style="width:72px;" class="th-filterable" data-pcol="has_contract" onclick="openHeaderFilterMenu(event, 'procurement', 'has_contract', '是否签合同')">是否签合同 <span class="th-filter-icon">▾</span></th>
             <th style="width:115px; background:#eff6ff;">关联合同编号</th>
-            <th style="width:145px;">备注</th>
+            <th style="width:145px;" class="th-filterable" data-pcol="remark" onclick="openHeaderFilterMenu(event, 'procurement', 'remark', '备注')">备注 <span class="th-filter-icon">▾</span></th>
             <th style="width:98px; background:#fdf4ff;">立项相关资料</th>
             <th style="width:105px;">操作</th>
           </tr>
@@ -550,14 +553,28 @@
             </div>
           </div>
 
-          <div class="form-group span-2">
+          <div class="form-group">
             <label>① 主合同扫描件</label>
             <input type="file" id="f_attachment" accept=".pdf,.png,.jpg,.jpeg,.webp" />
           </div>
-          <div class="form-group span-2">
+          <div class="form-group">
             <label>③ 其他相关资料</label>
             <input type="file" id="f_related_files" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xls,.xlsx,.zip,.rar" />
           </div>
+          <div class="form-group span-2">
+            <label>到期续期 / 另签设置</label>
+            <div class="renewal-check-bar">
+              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-weight:600;color:#1e40af;margin:0;">
+                <input type="checkbox" id="f_need_renewal" style="width:auto;" onchange="onToggleNeedRenewalCheckbox()" />
+                需续期 / 另签
+              </label>
+              <label id="f_renewal_done_wrap" class="hidden" style="display:flex;align-items:center;gap:5px;cursor:pointer;font-weight:600;color:#047857;margin:0;padding-left:10px;border-left:1px solid #cbd5e1;">
+                <input type="checkbox" id="f_renewal_done" style="width:auto;" />
+                ✅ 已完成续期 / 另签
+              </label>
+            </div>
+          </div>
+
           <div class="form-group span-4">
             <label>合同公共备注</label>
             <input type="text" id="f_remark" />
