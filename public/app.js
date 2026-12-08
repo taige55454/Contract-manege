@@ -1,6 +1,6 @@
 /**
  * 企业合同与采购项目台账管理系统 - 前端交互核心引擎
- * (支持：点击序号插队调序 + 合同到期续期/另签勾选与无需续期到期灰色显示 + 类 Excel 点击表头字段名直接筛选)
+ * (支持：点击序号插队调序 + 30天分级续期/另签标签与二次确认 + 无需续期到期变灰 + 类Excel表头筛选联动导出)
  */
 
 let currentTab = 'contract';
@@ -149,12 +149,12 @@ function parseSmartDateString(raw) {
   }
   const full = str.match(/^(\d{4})[-./年](\d{1,2})[-./月](\d{1,2})日?$/);
   if (full) {
-    return `${full[1]}-${String(parseInt(full[2], 10)).padStart(2, '0')}-${String(parseInt(full[3], 10)).padStart(2, '0')}`;
+    return `${full}-${String(parseInt(full, 10)).padStart(2, '0')}-${String(parseInt(full, 10)).padStart(2, '0')}`;
   }
   const short = str.match(/^(\d{1,2})[-./月](\d{1,2})日?$/);
   if (short) {
     const yyyy = new Date().getFullYear();
-    return `${yyyy}-${String(parseInt(short[1], 10)).padStart(2, '0')}-${String(parseInt(short[2], 10)).padStart(2, '0')}`;
+    return `${yyyy}-${String(parseInt(short, 10)).padStart(2, '0')}-${String(parseInt(short, 10)).padStart(2, '0')}`;
   }
   return str;
 }
@@ -196,6 +196,27 @@ function pickDateToInput(pickerEl, targetInputId, isSignDate) {
 }
 
 /**
+ * 动态计算某条合同的续期显示标签：
+ * - 未勾选需续期 -> '无需续期'
+ * - 已完成续期 -> '已续期/另签'
+ * - 未完成续期：
+ *   - 距离到期日 > 30 天 -> '需续期/另签'
+ *   - 距离到期日 <= 30 天（含超期） -> '待续期/另签'
+ */
+function getContractRenewalDisplayLabel(c) {
+  if (Number(c.need_renewal || 0) !== 1) return '无需续期';
+  if (c.renewal_status === '已续期/另签') return '已续期/另签';
+  const dateStr = String(c.expiry_date || '').trim();
+  if (!dateStr) return '需续期/另签';
+  const today = getLocalTodayStr();
+  const diffDays = Math.ceil((new Date(dateStr) - new Date(today)) / (86400 * 1000));
+  if (!isNaN(diffDays) && diffDays <= 30) {
+    return '待续期/另签';
+  }
+  return '需续期/另签';
+}
+
+/**
  * 渲染保证金/质保金到期日标签
  */
 function renderDueChip(dateStr, isReturned = false) {
@@ -233,13 +254,12 @@ function renderDueChip(dateStr, isReturned = false) {
 }
 
 /**
- * 渲染【合同到期日】专属标签（融合“是否需续期/另签”与“无需续期到期变灰”规则）：
- * 1. 若合同已终止 -> 绿色或灰色已结束
- * 2. 若勾选了“需续期/另签”且状态为“已续期/另签” -> 绿色安全标签 + 可点击切换按钮
- * 3. 若未勾选“需续期/另签”（即不需要续期）：
- *    - 到期后（diffDays < 0）：直接变为清爽的灰色（#e5e7eb 浅灰底 + #6b7280 深灰字），不再显示刺眼的红色超期警报！
- * 4. 若勾选了“需续期/另签”且为“待续期/另签”：
- *    - 保持临期渐变与超期深红高亮提醒，并在下方提供一键标记为“✅ 已续期/另签”的快捷按钮！
+ * 渲染【合同到期日】专属标签：
+ * 1. 不需要续期的合同到期后（diffDays < 0）：变为灰色（`到期无需续`）；
+ * 2. 勾选了需续期的合同：
+ *    - 若已完成：显示绿色 `✅ 已续期/另签`；
+ *    - 若未完成且距离到期日 > 30 天：显示蓝色 `📌 需续期/另签`（点击弹窗确认后完成）；
+ *    - 若未完成且距离到期日 <= 30 天：显示橙红色 `⏳ 待续期/另签`（点击弹窗确认后完成）。
  */
 function renderContractExpiryCell(c) {
   const dateStr = c.expiry_date;
@@ -263,7 +283,6 @@ function renderContractExpiryCell(c) {
     dateChipHtml = `<span class="due-chip" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;">${escapeHtml(dateStr)} (已续/另签)</span>`;
   } else if (diffDays < 0) {
     if (!needRenewal) {
-      // 不需要续期的合同到期后：颜色改为灰色
       dateChipHtml = `<span class="due-chip" style="background:#e5e7eb;color:#6b7280;border:1px solid #d1d5db;font-weight:500;">${escapeHtml(dateStr)} (到期无需续)</span>`;
     } else {
       const overDays = Math.abs(diffDays);
@@ -289,16 +308,27 @@ function renderContractExpiryCell(c) {
   let renewalActionHtml = '';
   if (needRenewal) {
     if (isRenewalDone) {
-      renewalActionHtml = `<div><span class="renewal-action-tag renewal-action-done" title="点击可切回【待续期/另签】状态" onclick="toggleContractRenewalQuick(${c.id}, '待续期/另签')">✅ 已续期/另签</span></div>`;
+      renewalActionHtml = `<div><span class="renewal-action-tag renewal-action-done" title="点击可撤回【已续期/另签】状态" onclick="toggleContractRenewalQuick(${c.id}, '待续期/另签', '${escapeJsStr(c.contract_no)}')">✅ 已续期/另签</span></div>`;
+    } else if (!isNaN(diffDays) && diffDays <= 30) {
+      // 小于等于 30 天：显示橙红色【待续期/另签】
+      renewalActionHtml = `<div><span class="renewal-action-tag renewal-action-urgent" title="距离到期不足30天，点击标记为【已续期/另签】" onclick="toggleContractRenewalQuick(${c.id}, '已续期/另签', '${escapeJsStr(c.contract_no)}')">⏳ 待续期/另签</span></div>`;
     } else {
-      renewalActionHtml = `<div><span class="renewal-action-tag renewal-action-pending" title="点击一键标记为【已续期/另签】" onclick="toggleContractRenewalQuick(${c.id}, '已续期/另签')">🔄 待续期/另签 (点击完成)</span></div>`;
+      // 超过 30 天：显示蓝色【需续期/另签】
+      renewalActionHtml = `<div><span class="renewal-action-tag renewal-action-normal" title="距离到期超过30天，点击标记为【已续期/另签】" onclick="toggleContractRenewalQuick(${c.id}, '已续期/另签', '${escapeJsStr(c.contract_no)}')">📌 需续期/另签</span></div>`;
     }
   }
 
   return `${dateChipHtml}${renewalActionHtml}`;
 }
 
-async function toggleContractRenewalQuick(contractId, nextRenewalStatus) {
+async function toggleContractRenewalQuick(contractId, nextRenewalStatus, contractNo = '') {
+  const targetTitle = contractNo ? `合同【${contractNo}】` : '该合同';
+  const confirmMsg = nextRenewalStatus === '已续期/另签'
+    ? `确定将${targetTitle}标记为【✅ 已续期/另签】吗？`
+    : `确定将${targetTitle}的【已续期/另签】状态撤回为未完成状态吗？`;
+
+  if (!confirm(confirmMsg)) return;
+
   try {
     const res = await apiFetch(`/api/contracts/${contractId}/renewal`, {
       method: 'POST',
@@ -344,12 +374,7 @@ function extractContractColValues(row, col) {
     case 'start_date': return [row.start_date || ''];
     case 'expiry_date': {
       const tags = [row.expiry_date || ''];
-      if (Number(row.need_renewal) === 1) {
-        tags.push('需续期/另签');
-        tags.push(row.renewal_status || '待续期/另签');
-      } else {
-        tags.push('无需续期');
-      }
+      tags.push(getContractRenewalDisplayLabel(row));
       return tags.filter(Boolean);
     }
     case 'status': return [row.status || ''];
@@ -1078,7 +1103,7 @@ function toggleFreeProcNoMode(forceFree) {
 async function promptReorderSeq(mode, id, currentSeqNo, codeNo) {
   const parts = String(currentSeqNo || '').split('-');
   const yearPrefix = parts[0] || new Date().getFullYear();
-  const currentNum = parseInt(parts[1] || '1', 10) || 1;
+  const currentNum = parseInt(parts || '1', 10) || 1;
 
   const input = prompt(
     `【调整序号位置】\n当前条目：${codeNo}（当前序号：${currentSeqNo}）\n\n请输入希望调整到的目标序号数字（如输入 1 代表排到 ${yearPrefix}-001，其余条目将自动顺延重排）：`,
@@ -1113,8 +1138,8 @@ async function promptReorderSeq(mode, id, currentSeqNo, codeNo) {
   }
 }
 
-// ==================== 9. 合同管理台账主表渲染 ====================
-function buildContractQueryParams() {
+// ==================== 9. 合同管理台账主表渲染与查询参数（包含表头列筛选与排序） ====================
+function buildContractQueryParams(includeHeaderColFilters = false) {
   const p = new URLSearchParams();
   const no = document.getElementById('filter_no')?.value.trim();
   const cp = document.getElementById('filter_counterparty')?.value.trim();
@@ -1137,12 +1162,22 @@ function buildContractQueryParams() {
   if (dateTo) p.set('date_to', dateTo);
   if (sortBy) p.set('sort_by', sortBy);
   if (sortOrder) p.set('sort_order', sortOrder);
+
+  if (includeHeaderColFilters) {
+    if (Object.keys(contractColFilters).length > 0) {
+      p.set('col_filters', JSON.stringify(contractColFilters));
+    }
+    if (contractColSort.col) {
+      p.set('col_sort_by', contractColSort.col);
+      p.set('col_sort_dir', contractColSort.dir || 'asc');
+    }
+  }
   return p;
 }
 
 async function loadContracts() {
   try {
-    const params = buildContractQueryParams();
+    const params = buildContractQueryParams(false);
     const res = await apiFetch(`/api/contracts?${params.toString()}`);
     const json = await res.json();
     if (!json.success) return;
@@ -1151,8 +1186,7 @@ async function loadContracts() {
   } catch (e) {}
 }
 
-function resetFilters() {
-  ['filter_no', 'filter_counterparty', 'filter_year', 'filter_type', 'filter_status', 'filter_date_from', 'filter_date_to'].forEach(id => {
+function resetFilters() { ['filter_no', 'filter_counterparty', 'filter_year', 'filter_type', 'filter_status', 'filter_date_from', 'filter_date_to'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.value = '';
   });
@@ -1453,6 +1487,11 @@ function collectCounterpartiesFromDOM() {
   return arr;
 }
 
+/**
+ * 合同关联采购立项下拉列表：
+ * 严格限制只显示：是否签合同为“是”（p.has_contract === '是'）且当前未被其他合同关联的采购项目
+ * （若处于编辑态，当前合同自己已绑定的采购项目也允许保留回显）
+ */
 async function populateProcDropdownInContractForm(selectedId = null, currentContractId = null) {
   const sel = document.getElementById('f_procurement_id');
   if (!sel) return;
@@ -1463,6 +1502,7 @@ async function populateProcDropdownInContractForm(selectedId = null, currentCont
 
     const availableList = list.filter(p => {
       if (selectedId && Number(p.id) === Number(selectedId)) return true;
+      if (p.has_contract !== '是') return false;
       const boundContractId = p.contract_id || (p.linked_contract && p.linked_contract.id) || null;
       if (!boundContractId) return true;
       if (currentContractId && Number(boundContractId) === Number(currentContractId)) return true;
@@ -1658,7 +1698,7 @@ async function deleteContractRecord(id, no) {
 }
 
 // ==================== 11. 采购项目立项台账主表与表单逻辑 ====================
-function buildProcQueryParams() {
+function buildProcQueryParams(includeHeaderColFilters = false) {
   const p = new URLSearchParams();
   const kw = document.getElementById('proc_filter_kw')?.value.trim();
   const year = document.getElementById('proc_filter_year')?.value;
@@ -1673,12 +1713,22 @@ function buildProcQueryParams() {
   if (dept) p.set('dept', dept);
   if (hasC) p.set('has_contract', hasC);
   if (sortOrder) p.set('sort_order', sortOrder);
+
+  if (includeHeaderColFilters) {
+    if (Object.keys(procColFilters).length > 0) {
+      p.set('col_filters', JSON.stringify(procColFilters));
+    }
+    if (procColSort.col) {
+      p.set('col_sort_by', procColSort.col);
+      p.set('col_sort_dir', procColSort.dir || 'asc');
+    }
+  }
   return p;
 }
 
 async function loadProcurements() {
   try {
-    const params = buildProcQueryParams();
+    const params = buildProcQueryParams(false);
     const res = await apiFetch(`/api/procurements?${params.toString()}`);
     const json = await res.json();
     if (!json.success) return;
@@ -2047,8 +2097,13 @@ async function openDetailModal(mode, id) {
       </div>
     `).join('');
 
+    const dynRenewalLabel = getContractRenewalDisplayLabel(c);
+    const renewalColor = c.renewal_status === '已续期/另签'
+      ? '#047857'
+      : (dynRenewalLabel === '待续期/另签' ? '#c2410c' : '#1d4ed8');
+
     const renewalDetailText = Number(c.need_renewal) === 1
-      ? `<span style="font-weight:700;color:${c.renewal_status === '已续期/另签' ? '#047857' : '#c2410c'};">${escapeHtml(c.renewal_status || '待续期/另签')}</span>`
+      ? `<span style="font-weight:700;color:${renewalColor};">${escapeHtml(dynRenewalLabel)}</span>`
       : `<span style="color:#6b7280;">不需要续期</span>`;
 
     fieldsBox.innerHTML = `
@@ -2247,14 +2302,14 @@ function closeDetailModal() {
   if (box) box.innerHTML = '';
 }
 
-// ==================== 13. Excel 导出动作绑定 ====================
+// ==================== 13. Excel 导出动作绑定（直通表头列筛选与列排序） ====================
 function exportExcel(mode) {
-  const params = mode === 'all' ? new URLSearchParams({ mode: 'all' }) : buildContractQueryParams();
+  const params = mode === 'all' ? new URLSearchParams({ mode: 'all' }) : buildContractQueryParams(true);
   window.location.href = withTokenUrl(`/api/export/excel?${params.toString()}`);
 }
 
 function exportProcurementExcel(mode) {
-  const params = mode === 'all' ? new URLSearchParams({ mode: 'all' }) : buildProcQueryParams();
+  const params = mode === 'all' ? new URLSearchParams({ mode: 'all' }) : buildProcQueryParams(true);
   window.location.href = withTokenUrl(`/api/procurements/export?${params.toString()}`);
 }
 
