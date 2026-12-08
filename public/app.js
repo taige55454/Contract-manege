@@ -149,12 +149,14 @@ function parseSmartDateString(raw) {
   }
   const full = str.match(/^(\d{4})[-./年](\d{1,2})[-./月](\d{1,2})日?$/);
   if (full) {
-    return `${full}-${String(parseInt(full, 10)).padStart(2, '0')}-${String(parseInt(full, 10)).padStart(2, '0')}`;
+    const [, yStr, mStr, dStr] = full;
+    return `${yStr}-${String(parseInt(mStr, 10)).padStart(2, '0')}-${String(parseInt(dStr, 10)).padStart(2, '0')}`;
   }
   const short = str.match(/^(\d{1,2})[-./月](\d{1,2})日?$/);
   if (short) {
+    const [, mStr, dStr] = short;
     const yyyy = new Date().getFullYear();
-    return `${yyyy}-${String(parseInt(short, 10)).padStart(2, '0')}-${String(parseInt(short, 10)).padStart(2, '0')}`;
+    return `${yyyy}-${String(parseInt(mStr, 10)).padStart(2, '0')}-${String(parseInt(dStr, 10)).padStart(2, '0')}`;
   }
   return str;
 }
@@ -310,10 +312,8 @@ function renderContractExpiryCell(c) {
     if (isRenewalDone) {
       renewalActionHtml = `<div><span class="renewal-action-tag renewal-action-done" title="点击可撤回【已续期/另签】状态" onclick="toggleContractRenewalQuick(${c.id}, '待续期/另签', '${escapeJsStr(c.contract_no)}')">✅ 已续期/另签</span></div>`;
     } else if (!isNaN(diffDays) && diffDays <= 30) {
-      // 小于等于 30 天：显示橙红色【待续期/另签】
       renewalActionHtml = `<div><span class="renewal-action-tag renewal-action-urgent" title="距离到期不足30天，点击标记为【已续期/另签】" onclick="toggleContractRenewalQuick(${c.id}, '已续期/另签', '${escapeJsStr(c.contract_no)}')">⏳ 待续期/另签</span></div>`;
     } else {
-      // 超过 30 天：显示蓝色【需续期/另签】
       renewalActionHtml = `<div><span class="renewal-action-tag renewal-action-normal" title="距离到期超过30天，点击标记为【已续期/另签】" onclick="toggleContractRenewalQuick(${c.id}, '已续期/另签', '${escapeJsStr(c.contract_no)}')">📌 需续期/另签</span></div>`;
     }
   }
@@ -1101,9 +1101,9 @@ function toggleFreeProcNoMode(forceFree) {
 
 // ==================== 8. 点击序号直接调序（插队顺延 + 同步文件命名） ====================
 async function promptReorderSeq(mode, id, currentSeqNo, codeNo) {
-  const parts = String(currentSeqNo || '').split('-');
-  const yearPrefix = parts[0] || new Date().getFullYear();
-  const currentNum = parseInt(parts || '1', 10) || 1;
+  const [yearPart, seqNumPart] = String(currentSeqNo || '').split('-');
+  const yearPrefix = yearPart || new Date().getFullYear();
+  const currentNum = parseInt(seqNumPart || '1', 10) || 1;
 
   const input = prompt(
     `【调整序号位置】\n当前条目：${codeNo}（当前序号：${currentSeqNo}）\n\n请输入希望调整到的目标序号数字（如输入 1 代表排到 ${yearPrefix}-001，其余条目将自动顺延重排）：`,
@@ -1186,7 +1186,9 @@ async function loadContracts() {
   } catch (e) {}
 }
 
-function resetFilters() { ['filter_no', 'filter_counterparty', 'filter_year', 'filter_type', 'filter_status', 'filter_date_from', 'filter_date_to'].forEach(id => {
+function resetFilters() {
+  const ids = ['filter_no', 'filter_counterparty', 'filter_year', 'filter_type', 'filter_status', 'filter_date_from', 'filter_date_to'];
+  ids.forEach(id => {
     const el = document.getElementById(id);
     if (el) el.value = '';
   });
@@ -1738,7 +1740,8 @@ async function loadProcurements() {
 }
 
 function resetProcurementFilters() {
-  ['proc_filter_kw', 'proc_filter_year', 'proc_filter_type', 'proc_filter_dept', 'proc_filter_has_contract'].forEach(id => {
+  const ids = ['proc_filter_kw', 'proc_filter_year', 'proc_filter_type', 'proc_filter_dept', 'proc_filter_has_contract'];
+  ids.forEach(id => {
     const el = document.getElementById(id);
     if (el) el.value = '';
   });
@@ -2356,7 +2359,8 @@ setInterval(() => {
 
 // ==================== 15. 录入界面按 Enter 结束当前输入框焦点（防误触自动保存） ====================
 function bindEnterToBlurOnForms() {
-  ['contract_form', 'procurement_form'].forEach(formId => {
+  const formIds = ['contract_form', 'procurement_form'];
+  formIds.forEach(formId => {
     const formEl = document.getElementById(formId);
     if (!formEl) return;
     formEl.addEventListener('keydown', (e) => {
