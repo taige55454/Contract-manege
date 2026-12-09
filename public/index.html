@@ -517,14 +517,15 @@
             </div>
           </div>
           <div class="form-group span-2">
-            <label class="label-with-action">
+            <!-- 左对齐布局：到期需续期/另签固定在左边，勾选后已完成续期/另签在右边展开，绝不从右往左挤 -->
+            <label style="display:flex;align-items:center;justify-content:flex-start;gap:14px;flex-wrap:wrap;">
               <span>合同到期日</span>
-              <span style="display:inline-flex;align-items:center;gap:10px;font-weight:normal;">
-                <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:#b45309;font-weight:600;margin:0;" title="勾选后：距离到期>30天显示蓝色【需续期/另签】，<=30天显示橙红【待续期/另签】；不勾选则合同过期后直接变灰">
+              <span style="display:inline-flex;align-items:center;gap:12px;font-weight:normal;">
+                <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:#b45309;font-weight:600;margin:0;white-space:nowrap;" title="勾选后：距离到期>30天显示蓝色【需续期/另签】，<=30天显示橙红【待续期/另签】；不勾选则合同过期后直接变灰">
                   <input type="checkbox" id="f_need_renewal" style="width:auto;margin:0;" onchange="onToggleNeedRenewalCheckbox()" />
                   🔄 到期需续期/另签
                 </label>
-                <label id="f_renewal_done_wrap" class="hidden" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:#047857;font-weight:600;margin:0;">
+                <label id="f_renewal_done_wrap" class="hidden" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:#047857;font-weight:600;margin:0;white-space:nowrap;">
                   <input type="checkbox" id="f_renewal_done" style="width:auto;margin:0;" />
                   ✅ 已完成续期/另签
                 </label>
