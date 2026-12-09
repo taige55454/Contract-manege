@@ -19,7 +19,7 @@ const tempUploadDir = path.resolve(uploadDir, '_temp');
 
 /**
  * 智能解析数据库路径：
- * 兼容历史版本 database.sqlite 与新版 contracts.db，优先选择体积更大/含真实业务数据的文件
+ * 兼容历史版本 database.sqlite 与新版 contracts.db
  */
 function resolveSmartDatabasePath() {
   if (process.env.DB_PATH) return path.resolve(process.env.DB_PATH);
@@ -414,7 +414,7 @@ async function ensureColumns(tableName, colsMap) {
 
 /**
  * 自动找回历史版本数据库记录：
- * 若当前 contracts.db 为空，但同目录或项目根目录下存在含历史记录的 database.sqlite，自动无损导入全部数据！
+ * 若当前 contracts.db 为空，但同目录或项目根目录下存在含历史记录的 database.sqlite，自动无损导入全部数据
  */
 async function recoverLegacyDatabaseIfEmpty() {
   if (process.env.DB_PATH) return;
@@ -597,7 +597,6 @@ async function initDatabase() {
   await dbRun('CREATE INDEX IF NOT EXISTS idx_proc_files_pid ON procurement_files(procurement_id)');
   await dbRun('CREATE INDEX IF NOT EXISTS idx_proc_cid ON procurements(contract_id)');
 
-  // 自动检测并恢复旧版 database.sqlite 中的历史数据
   await recoverLegacyDatabaseIfEmpty();
 
   const defaultEntity = await getSetting('our_entity', null);
@@ -769,15 +768,15 @@ function extractYearFromRecord(dateStr, noStr, createdAtStr) {
   const d = String(dateStr || '').trim();
   if (/^\d{4}/.test(d)) return d.slice(0, 4);
   const noMatch = String(noStr || '').match(/(20\d{2})/);
-  if (noMatch) return noMatch;
+  if (noMatch) return noMatch[1];
   const cMatch = String(createdAtStr || '').match(/(20\d{2})/);
-  if (cMatch) return cMatch;
+  if (cMatch) return cMatch[1];
   return String(new Date().getFullYear());
 }
 
 function extractTrailingNumber(noStr) {
   const m = String(noStr || '').match(/(\d+)(?!.*\d)/);
-  return m ? parseInt(m, 10) : 999999;
+  return m ? parseInt(m[1], 10) : 999999;
 }
 
 function buildContractFolderBase(seqNo, contractNo, contractName) {
@@ -1086,14 +1085,14 @@ async function generateNextFormattedNo(tableName, noCol, dateCol, rule, targetDa
       const rest = suffix && noVal.endsWith(suffix) ? noVal.slice(headStr.length, -suffix.length) : noVal.slice(headStr.length);
       const m = rest.match(/^(\d+)/);
       if (m) {
-        const n = parseInt(m, 10);
+        const n = parseInt(m[1], 10);
         if (n > maxSeq) maxSeq = n;
         continue;
       }
     }
     const tailMatch = noVal.match(/(\d+)(?!.*\d)/);
     if (tailMatch) {
-      const tailStr = tailMatch;
+      const tailStr = tailMatch[1];
       const numVal = parseInt(
         tailStr.length > digits + 2 ? tailStr.slice(-digits) : tailStr,
         10
@@ -1581,7 +1580,7 @@ function buildContractWorksheet(contractsList) {
     { s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }
   ];
 
-  const leftMergeCols =;
+  const leftMergeCols = [0, 1, 2, 3, 4, 5, 6, 7, 8];
   const rightMergeCols = [30, 31, 32];
 
   let currentRow = 2;
@@ -1701,7 +1700,7 @@ function buildContractWorksheet(contractsList) {
     ws[headRef].s = makeCellStyle({ bold: true, sz: 10, color: '1E293B', fill: 'E2E8F0' });
   }
 
-  const leftAlignCols = new Set();
+  const leftAlignCols = new Set([2, 9, 10, 14, 16, 29]);
   const moneyCols = new Set([18, 19, 23, 26]);
 
   for (let r = 2; r < aoa.length; r++) {
@@ -1832,6 +1831,8 @@ function buildProcurementWorksheet(procList) {
     ws[headRef].s = makeCellStyle({ bold: true, sz: 10, color: '1E293B', fill: 'EDE9FE' });
   }
 
+  const procLeftAlignCols = new Set([2, 12, 16]);
+
   for (let r = 2; r < aoa.length; r++) {
     const meta = rowMeta[r - 2];
     const bg = meta.isZebra ? 'F8FAFC' : 'FFFFFF';
@@ -1864,7 +1865,7 @@ function buildProcurementWorksheet(procList) {
       } else {
         ws[ref].s = makeCellStyle({
           fill: bg,
-          alignH:.includes(c) ? 'left' : 'center'
+          alignH: procLeftAlignCols.has(c) ? 'left' : 'center'
         });
       }
     }
