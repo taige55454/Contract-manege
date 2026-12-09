@@ -1,6 +1,6 @@
 /**
  * 企业合同与采购项目台账管理系统 - 前端交互核心引擎
- * (支持：点击序号插队调序 + 30天分级续期/另签标签与二次确认 + 无需续期到期变灰 + 类Excel表头筛选联动导出)
+ * (支持：摘要/备注4行限高带滑块 + 自定义默认打开筛选视图 + 点击序号插队调序 + 30天分级续期标签 + 类Excel表头筛选联动导出)
  */
 
 let currentTab = 'contract';
@@ -12,6 +12,10 @@ let contractColFilters = {};
 let procColFilters = {};
 let contractColSort = { col: '', dir: 'asc' };
 let procColSort = { col: '', dir: 'asc' };
+
+// 默认筛选视图持久化缓存
+let savedDefaultContractFilter = null;
+let savedDefaultProcFilter = null;
 
 let defaultOurEntity = 'ABC公司';
 let contractRule = { prefix: 'HT-ABC-', default_mid: '', date_part: 'YYYYMM', seq_digits: 3, suffix: '', reset_yearly: true };
@@ -549,6 +553,159 @@ function applyHeaderColSort(mode, col, dir) {
 document.addEventListener('click', () => {
   closeHeaderFilterMenu();
 });
+
+// ==================== 2.5 自定义默认打开筛选视图（支持全字段 + 动态当年） ====================
+function updateDefaultFilterButtonsUI() {
+  const cBtn = document.getElementById('btn_clear_contract_default');
+  if (cBtn) cBtn.classList.toggle('hidden', !savedDefaultContractFilter);
+
+  const pBtn = document.getElementById('btn_clear_proc_default');
+  if (pBtn) pBtn.classList.toggle('hidden', !savedDefaultProcFilter);
+}
+
+async function loadDefaultFilterSettings() {
+  try {
+    const res = await apiFetch('/api/settings/default-filters');
+    const json = await res.json();
+    if (json.success) {
+      savedDefaultContractFilter = json.contract_filter || null;
+      savedDefaultProcFilter = json.proc_filter || null;
+      updateDefaultFilterButtonsUI();
+    }
+  } catch (e) {}
+}
+
+function applyDefaultFilterToDOM(mode) {
+  const curYear = String(new Date().getFullYear());
+  if (mode === 'contract' && savedDefaultContractFilter) {
+    const f = savedDefaultContractFilter;
+    const resolvedYear = f.year === 'CURRENT_YEAR' ? curYear : (f.year || '');
+    const elNo = document.getElementById('filter_no');
+    if (elNo) elNo.value = f.no || '';
+    const elCp = document.getElementById('filter_counterparty');
+    if (elCp) elCp.value = f.counterparty || '';
+    setSelectValueWithFallback('filter_year', resolvedYear);
+    setSelectValueWithFallback('filter_type', f.type || '');
+    setSelectValueWithFallback('filter_status', f.status || '');
+    setSelectValueWithFallback('filter_date_field', f.date_field || 'sign_date');
+    const elFrom = document.getElementById('filter_date_from');
+    if (elFrom) elFrom.value = f.date_from || '';
+    const elTo = document.getElementById('filter_date_to');
+    if (elTo) elTo.value = f.date_to || '';
+    setSelectValueWithFallback('sort_by', f.sort_by || 'seq_no');
+    setSelectValueWithFallback('sort_order', f.sort_order || 'asc');
+
+    contractColFilters = f.col_filters ? { ...f.col_filters } : {};
+    contractColSort = f.col_sort && f.col_sort.col ? { ...f.col_sort } : { col: '', dir: 'asc' };
+    updateHeaderFilterActiveIcons();
+  } else if (mode === 'procurement' && savedDefaultProcFilter) {
+    const f = savedDefaultProcFilter;
+    const resolvedYear = f.year === 'CURRENT_YEAR' ? curYear : (f.year || '');
+    const elKw = document.getElementById('proc_filter_kw');
+    if (elKw) elKw.value = f.kw || '';
+    setSelectValueWithFallback('proc_filter_year', resolvedYear);
+    setSelectValueWithFallback('proc_filter_type', f.type || '');
+    setSelectValueWithFallback('proc_filter_dept', f.dept || '');
+    setSelectValueWithFallback('proc_filter_has_contract', f.has_contract || '');
+    setSelectValueWithFallback('proc_sort_order', f.sort_order || 'asc');
+
+    procColFilters = f.col_filters ? { ...f.col_filters } : {};
+    procColSort = f.col_sort && f.col_sort.col ? { ...f.col_sort } : { col: '', dir: 'asc' };
+    updateHeaderFilterActiveIcons();
+  }
+}
+
+async function saveCurrentAsDefaultFilter(mode) {
+  const curYear = String(new Date().getFullYear());
+  if (mode === 'contract') {
+    let yearVal = document.getElementById('filter_year')?.value || '';
+    if (yearVal === curYear) {
+      const useDynamicYear = confirm(
+        `检测到您当前筛选了当年（${curYear}年）：\n\n` +
+        `• 点击【确定】：设为“自动跟随当年”（推荐，明年打开自动筛选明年合同）；\n` +
+        `• 点击【取消】：固定锁死为 ${curYear} 年。`
+      );
+      if (useDynamicYear) yearVal = 'CURRENT_YEAR';
+    }
+    const filterObj = {
+      no: document.getElementById('filter_no')?.value.trim() || '',
+      counterparty: document.getElementById('filter_counterparty')?.value.trim() || '',
+      year: yearVal,
+      type: document.getElementById('filter_type')?.value || '',
+      status: document.getElementById('filter_status')?.value || '',
+      date_field: document.getElementById('filter_date_field')?.value || 'sign_date',
+      date_from: document.getElementById('filter_date_from')?.value.trim() || '',
+      date_to: document.getElementById('filter_date_to')?.value.trim() || '',
+      sort_by: document.getElementById('sort_by')?.value || 'seq_no',
+      sort_order: document.getElementById('sort_order')?.value || 'asc',
+      col_filters: { ...contractColFilters },
+      col_sort: { ...contractColSort }
+    };
+    const res = await apiFetch('/api/settings/default-filters', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'contract', filter: filterObj })
+    });
+    const json = await res.json();
+    if (json.success) {
+      savedDefaultContractFilter = filterObj;
+      updateDefaultFilterButtonsUI();
+      alert('✅ 已将当前筛选组合（含表头列筛选与排序）设为【合同管理台账】打开时的默认视图！');
+    }
+  } else {
+    let yearVal = document.getElementById('proc_filter_year')?.value || '';
+    if (yearVal === curYear) {
+      const useDynamicYear = confirm(
+        `检测到您当前筛选了当年（${curYear}年）：\n\n` +
+        `• 点击【确定】：设为“自动跟随当年”（推荐，明年打开自动筛选明年立项）；\n` +
+        `• 点击【取消】：固定锁死为 ${curYear} 年。`
+      );
+      if (useDynamicYear) yearVal = 'CURRENT_YEAR';
+    }
+    const filterObj = {
+      kw: document.getElementById('proc_filter_kw')?.value.trim() || '',
+      year: yearVal,
+      type: document.getElementById('proc_filter_type')?.value || '',
+      dept: document.getElementById('proc_filter_dept')?.value || '',
+      has_contract: document.getElementById('proc_filter_has_contract')?.value || '',
+      sort_order: document.getElementById('proc_sort_order')?.value || 'asc',
+      col_filters: { ...procColFilters },
+      col_sort: { ...procColSort }
+    };
+    const res = await apiFetch('/api/settings/default-filters', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'procurement', filter: filterObj })
+    });
+    const json = await res.json();
+    if (json.success) {
+      savedDefaultProcFilter = filterObj;
+      updateDefaultFilterButtonsUI();
+      alert('✅ 已将当前筛选组合（含表头列筛选与排序）设为【采购立项台账】打开时的默认视图！');
+    }
+  }
+}
+
+async function clearSavedDefaultFilter(mode) {
+  const title = mode === 'procurement' ? '采购立项台账' : '合同管理台账';
+  if (!confirm(`确定清除【${title}】的默认筛选视图设置（恢复默认打开显示全部数据）吗？`)) return;
+  const res = await apiFetch('/api/settings/default-filters', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode, filter: null })
+  });
+  const json = await res.json();
+  if (json.success) {
+    if (mode === 'procurement') {
+      savedDefaultProcFilter = null;
+      resetProcurementFilters();
+    } else {
+      savedDefaultContractFilter = null;
+      resetFilters();
+    }
+    updateDefaultFilterButtonsUI();
+  }
+}
 
 // ==================== 3. 自定义下拉选项引擎 ====================
 function populateSelectWithOptions(selectId, optionsArr, placeholderText = null, defaultSelectedVal = null) {
@@ -1138,7 +1295,7 @@ async function promptReorderSeq(mode, id, currentSeqNo, codeNo) {
   }
 }
 
-// ==================== 9. 合同管理台账主表渲染与查询参数（包含表头列筛选与排序） ====================
+// ==================== 9. 合同管理台账主表渲染与查询参数（包含表头列筛选与排序 + 4行限高滚动盒） ====================
 function buildContractQueryParams(includeHeaderColFilters = false) {
   const p = new URLSearchParams();
   const no = document.getElementById('filter_no')?.value.trim();
@@ -1279,7 +1436,7 @@ function renderContractLedgerTable(rawList) {
       htmlRows.push(`
         <tr class="${trClass}">
           ${mergedLeftCells}
-          <td class="wrap-text-cell">${escapeHtml(cp.summary || '-')}</td>
+          <td class="wrap-text-cell"><div class="scroll-cell-4lines">${escapeHtml(cp.summary || '-')}</div></td>
           <td><strong>${escapeHtml(cp.company_name || '-')}</strong></td>
           <td class="text-center">${escapeHtml(cp.credit_code || '-')}</td>
           <td class="text-center">${escapeHtml(cp.contact_person || '-')}</td>
@@ -1295,7 +1452,7 @@ function renderContractLedgerTable(rawList) {
           <td class="text-center">${escapeHtml(cp.currency || 'CNY')}</td>
           <td class="text-center">${perfInfo}</td>
           <td class="text-center">${warrantyInfo}</td>
-          <td class="wrap-text-cell">${escapeHtml(remarkText)}</td>
+          <td class="wrap-text-cell"><div class="scroll-cell-4lines">${escapeHtml(remarkText)}</div></td>
           ${mergedRightCells}
         </tr>
       `);
@@ -1492,13 +1649,12 @@ function collectCounterpartiesFromDOM() {
 /**
  * 合同关联采购立项下拉列表：
  * 严格限制只显示：是否签合同为“是”（p.has_contract === '是'）且当前未被其他合同关联的采购项目
- * （若处于编辑态，当前合同自己已绑定的采购项目也允许保留回显）
  */
 async function populateProcDropdownInContractForm(selectedId = null, currentContractId = null) {
   const sel = document.getElementById('f_procurement_id');
   if (!sel) return;
   try {
-    const res = await apiFetch('/api/procurements');
+    const res = await apiFetch('/api/procurements?mode=all');
     const json = await res.json();
     const list = json.data || [];
 
@@ -1699,7 +1855,7 @@ async function deleteContractRecord(id, no) {
   }
 }
 
-// ==================== 11. 采购项目立项台账主表与表单逻辑 ====================
+// ==================== 11. 采购项目立项台账主表与表单逻辑（备注同样应用 4 行限高滚动盒） ====================
 function buildProcQueryParams(includeHeaderColFilters = false) {
   const p = new URLSearchParams();
   const kw = document.getElementById('proc_filter_kw')?.value.trim();
@@ -1793,7 +1949,7 @@ function renderProcurementTable(rawList) {
         <td class="text-right"><strong>${formatMoney(p.deal_amount)}</strong></td>
         <td class="text-center"><span class="badge badge-${escapeHtml(p.has_contract)}">${escapeHtml(p.has_contract)}</span></td>
         <td class="text-center">${contractHtml}</td>
-        <td class="wrap-text-cell">${escapeHtml(p.remark || '-')}</td>
+        <td class="wrap-text-cell"><div class="scroll-cell-4lines">${escapeHtml(p.remark || '-')}</div></td>
         <td class="text-center">${filesHtml}</td>
         <td class="text-center">
           <button class="btn btn-outline btn-sm" onclick="openDetailModal('procurement', ${p.id})">详情</button>
@@ -1809,7 +1965,7 @@ async function populateContractDropdownInProcForm(selectedContractId = null, cur
   const sel = document.getElementById('p_contract_id');
   if (!sel) return;
   try {
-    const res = await apiFetch('/api/contracts');
+    const res = await apiFetch('/api/contracts?mode=all');
     const json = await res.json();
     const list = json.data || [];
 
@@ -2377,12 +2533,15 @@ function bindEnterToBlurOnForms() {
   });
 }
 
-// ==================== 16. 应用启动初始化 ====================
+// ==================== 16. 应用启动初始化（自动加载默认筛选视图） ====================
 async function initAppData() {
   await loadDropdownPresets();
   await loadOurEntitySetting();
   await loadContractNoRuleSettings();
   await loadProcNoRuleSettings();
+  await loadDefaultFilterSettings();
+  applyDefaultFilterToDOM('contract');
+  applyDefaultFilterToDOM('procurement');
   await loadContracts();
 }
 
