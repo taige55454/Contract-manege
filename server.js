@@ -11,12 +11,12 @@ const DEFAULT_PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 let activeListenPort = DEFAULT_PORT;
 
-const DATA_ROOT = process.env.DATA_ROOT || __dirname;
-const uploadDir = path.join(DATA_ROOT, 'uploads');
-const relatedUploadDir = path.join(uploadDir, 'related');
-const procurementUploadDir = path.join(uploadDir, 'procurement');
-const tempUploadDir = path.join(uploadDir, '_temp');
-const dbPath = process.env.DB_PATH || path.join(DATA_ROOT, 'contracts.db');
+const DATA_ROOT = path.resolve(process.env.DATA_ROOT || __dirname);
+const uploadDir = path.resolve(DATA_ROOT, 'uploads');
+const relatedUploadDir = path.resolve(uploadDir, 'related');
+const procurementUploadDir = path.resolve(uploadDir, 'procurement');
+const tempUploadDir = path.resolve(uploadDir, '_temp');
+const dbPath = path.resolve(process.env.DB_PATH || path.join(DATA_ROOT, 'contracts.db'));
 
 [uploadDir, relatedUploadDir, procurementUploadDir, tempUploadDir].forEach((dir) => {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -26,7 +26,7 @@ app.use(express.json({ limit: '30mb' }));
 app.use(express.urlencoded({ extended: true, limit: '30mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// ==================== 1. 工具函数 ====================
+// ==================== 1. 工具与安全文件操作函数 ====================
 function decodeFilename(name) {
   if (!name) return 'unnamed';
   try {
@@ -43,7 +43,8 @@ function sanitizeFilePart(str) {
     .trim()
     .replace(/[\\/:*?"<>|\r\n\t]+/g, '-')
     .replace(/\s+/g, ' ')
-    .replace(/^-+|-+$/g, '') || '未命名';
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80) || '未命名';
 }
 
 function getLocalTodayStr() {
@@ -149,6 +150,62 @@ function safeRmdirIfEmpty(dirPath) {
   } catch (e) {}
 }
 
+/**
+ * 跨盘符/防文件锁安全移动函数：优先 renameSync，若遇 EXDEV 或锁占用则回退为 copyFileSync + unlinkSync
+ */
+function safeMoveFile(srcPath, destPath) {
+  if (!srcPath || !fs.existsSync(srcPath)) return false;
+  if (srcPath === destPath) return true;
+  const destDir = path.dirname(destPath);
+  if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
+  try {
+    fs.renameSync(srcPath, destPath);
+    return true;
+  } catch (err) {
+    try {
+      fs.copyFileSync(srcPath, destPath);
+      safeUnlink(srcPath);
+      return true;
+    } catch (copyErr) {
+      return false;
+    }
+  }
+}
+
+/**
+ * 清理本次请求在 _temp 目录中残留的未消费上传文件（防止校验失败后产生孤儿文件）
+ */
+function cleanupReqTempFiles(req) {
+  if (!req) return;
+  if (req.file && req.file.path) safeUnlink(req.file.path);
+  if (Array.isArray(req.files)) {
+    req.files.forEach((f) => f && f.path && safeUnlink(f.path));
+  } else if (req.files && typeof req.files === 'object') {
+    Object.values(req.files).forEach((arr) => {
+      if (Array.isArray(arr)) arr.forEach((f) => f && f.path && safeUnlink(f.path));
+    });
+  }
+}
+
+/**
+ * 清理 _temp 目录下超过 maxAgeMs 的陈旧临时文件
+ */
+function sweepStaleTempFiles(maxAgeMs = 3600 * 1000) {
+  try {
+    if (!fs.existsSync(tempUploadDir)) return;
+    const now = Date.now();
+    for (const name of fs.readdirSync(tempUploadDir)) {
+      const full = path.join(tempUploadDir, name);
+      try {
+        const st = fs.statSync(full);
+        if (st.isFile() && now - st.mtimeMs >= maxAgeMs) {
+          fs.unlinkSync(full);
+        }
+      } catch (e) {}
+    }
+  } catch (e) {}
+}
+
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, tempUploadDir),
   filename: (req, file, cb) => {
@@ -165,33 +222,7 @@ let dbAll;
 let dbClose;
 
 function initSqliteDriver() {
-  // 优先级 1：尝试加载 sqlite3
-  try {
-    const sqlite3 = require('sqlite3').verbose();
-    const rawDb = new sqlite3.Database(dbPath);
-    dbRun = (sql, params = []) => new Promise((resolve, reject) => {
-      rawDb.run(sql, params, function (err) {
-        if (err) reject(err);
-        else resolve({ lastID: this.lastID, changes: this.changes });
-      });
-    });
-    dbGet = (sql, params = []) => new Promise((resolve, reject) => {
-      rawDb.get(sql, params, (err, row) => {
-        if (err) reject(err);
-        else resolve(row);
-      });
-    });
-    dbAll = (sql, params = []) => new Promise((resolve, reject) => {
-      rawDb.all(sql, params, (err, rows) => {
-        if (err) reject(err);
-        else resolve(rows || []);
-      });
-    });
-    dbClose = () => new Promise((resolve) => rawDb.close(() => resolve()));
-    return;
-  } catch (e1) {}
-
-  // 优先级 2：尝试加载 better-sqlite3
+  // 优先级 1：尝试加载 better-sqlite3（项目主力同步高性能引擎）
   try {
     const BetterSqlite3 = require('better-sqlite3');
     const rawDb = new BetterSqlite3(dbPath);
@@ -217,6 +248,32 @@ function initSqliteDriver() {
     dbClose = async () => {
       try { rawDb.close(); } catch (e) {}
     };
+    return;
+  } catch (e1) {}
+
+  // 优先级 2：尝试加载 sqlite3
+  try {
+    const sqlite3 = require('sqlite3').verbose();
+    const rawDb = new sqlite3.Database(dbPath);
+    dbRun = (sql, params = []) => new Promise((resolve, reject) => {
+      rawDb.run(sql, params, function (err) {
+        if (err) reject(err);
+        else resolve({ lastID: this.lastID, changes: this.changes });
+      });
+    });
+    dbGet = (sql, params = []) => new Promise((resolve, reject) => {
+      rawDb.get(sql, params, (err, row) => {
+        if (err) reject(err);
+        else resolve(row);
+      });
+    });
+    dbAll = (sql, params = []) => new Promise((resolve, reject) => {
+      rawDb.all(sql, params, (err, rows) => {
+        if (err) reject(err);
+        else resolve(rows || []);
+      });
+    });
+    dbClose = () => new Promise((resolve) => rawDb.close(() => resolve()));
     return;
   } catch (e2) {}
 
@@ -347,7 +404,13 @@ async function ensureColumns(tableName, colsMap) {
 }
 
 async function initDatabase() {
-  await dbRun('PRAGMA foreign_keys = ON');
+  // 开启外键约束、WAL 高并发读写日志模式与繁忙等待超时，防止多人协同锁库
+  try {
+    await dbRun('PRAGMA foreign_keys = ON');
+    await dbRun('PRAGMA journal_mode = WAL');
+    await dbRun('PRAGMA synchronous = NORMAL');
+    await dbRun('PRAGMA busy_timeout = 5000');
+  } catch (e) {}
 
   await dbRun(`
     CREATE TABLE IF NOT EXISTS app_settings (
@@ -460,6 +523,12 @@ async function initDatabase() {
     )
   `);
 
+  // 建立高频关联索引，提升查询与过滤性能
+  await dbRun('CREATE INDEX IF NOT EXISTS idx_contracts_proc_id ON contracts(procurement_id)');
+  await dbRun('CREATE INDEX IF NOT EXISTS idx_contract_rel_cid ON contract_related_files(contract_id)');
+  await dbRun('CREATE INDEX IF NOT EXISTS idx_proc_files_pid ON procurement_files(procurement_id)');
+  await dbRun('CREATE INDEX IF NOT EXISTS idx_proc_cid ON procurements(contract_id)');
+
   const defaultEntity = await getSetting('our_entity', null);
   if (defaultEntity === null) await setSetting('our_entity', 'ABC公司');
 
@@ -481,6 +550,7 @@ async function initDatabase() {
     }));
   }
 
+  sweepStaleTempFiles(0);
   await recomputeAllContractSeqAndFiles();
   await recomputeAllProcurementSeqAndFiles();
 }
@@ -497,7 +567,7 @@ async function setSetting(key, value) {
   );
 }
 
-// ==================== 3. 内网协同访问控制中间件 ====================
+// ==================== 3. 内网协同访问控制中间件（含恒定时间防时序攻击比对） ====================
 function isLocalhostRequest(req) {
   const ip = req.ip || req.connection?.remoteAddress || '';
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
@@ -534,6 +604,13 @@ function makeLanToken(cfg) {
   return crypto.createHmac('sha256', cfg.token_secret).update(`lan:${cfg.passcode}`).digest('hex');
 }
 
+function isTokenEqualSafe(tokenA, tokenB) {
+  const a = Buffer.from(String(tokenA || ''), 'utf8');
+  const b = Buffer.from(String(tokenB || ''), 'utf8');
+  if (a.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 app.use(async (req, res, next) => {
   if (isLocalhostRequest(req)) return next();
   if (req.path.startsWith('/api/lan-auth/')) return next();
@@ -547,7 +624,7 @@ app.use(async (req, res, next) => {
 
   const expected = makeLanToken(cfg);
   const clientToken = req.headers['x-lan-token'] || req.query.token || '';
-  if (clientToken === expected) return next();
+  if (isTokenEqualSafe(clientToken, expected)) return next();
 
   return res.status(401).json({ success: false, message: '需要验证内网访问口令' });
 });
@@ -557,7 +634,7 @@ app.get('/api/lan-auth/status', async (req, res) => {
   const isLocal = isLocalhostRequest(req);
   const expected = makeLanToken(cfg);
   const clientToken = req.headers['x-lan-token'] || req.query.token || '';
-  const authorized = isLocal || !cfg.passcode || clientToken === expected;
+  const authorized = isLocal || !cfg.passcode || isTokenEqualSafe(clientToken, expected);
 
   res.json({
     success: true,
@@ -595,15 +672,21 @@ app.post('/api/lan-auth/config', async (req, res) => {
   res.json({ success: true, token: makeLanToken(updated) });
 });
 
-// ==================== 4. 附件在线预览与下载路由 ====================
+// ==================== 4. 附件在线预览与下载路由（严格防目录穿越） ====================
 app.get('/uploads/*', (req, res) => {
   const relPath = req.params[0] || '';
-  const safeRel = path.normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, '');
-  const absPath = path.join(uploadDir, safeRel);
-  if (!absPath.startsWith(uploadDir) || !fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+  const absPath = path.resolve(uploadDir, relPath);
+  const relToUpload = path.relative(uploadDir, absPath);
+  if (
+    !relToUpload ||
+    relToUpload.startsWith('..') ||
+    path.isAbsolute(relToUpload) ||
+    !fs.existsSync(absPath) ||
+    !fs.statSync(absPath).isFile()
+  ) {
     return res.status(404).send('文件不存在');
   }
-  const downloadName = req.query.filename || path.basename(absPath);
+  const downloadName = sanitizeFilePart(req.query.filename || path.basename(absPath));
   if (req.query.download === '1') {
     return res.download(absPath, downloadName);
   }
@@ -644,7 +727,7 @@ async function syncSingleContractFilesOnDisk(contractRow, newSeqNo) {
     const newAbs = path.join(uploadDir, newRel);
     if (contractRow.attachment_path !== newRel) {
       if (fs.existsSync(oldAbs)) {
-        try { fs.renameSync(oldAbs, newAbs); } catch (e) {}
+        safeMoveFile(oldAbs, newAbs);
       }
       await dbRun('UPDATE contracts SET attachment_path = ? WHERE id = ?', [newRel, contractRow.id]);
     }
@@ -665,7 +748,7 @@ async function syncSingleContractFilesOnDisk(contractRow, newSeqNo) {
       const newAbs = path.join(uploadDir, newRel);
       if (rf.file_path !== newRel) {
         if (fs.existsSync(oldAbs)) {
-          try { fs.renameSync(oldAbs, newAbs); } catch (e) {}
+          safeMoveFile(oldAbs, newAbs);
         }
         await dbRun('UPDATE contract_related_files SET file_path = ? WHERE id = ?', [newRel, rf.id]);
       }
@@ -731,7 +814,7 @@ async function syncSingleProcurementFilesOnDisk(procRow, newSeqNo) {
     const newAbs = path.join(uploadDir, newRel);
     if (pf.file_path !== newRel) {
       if (fs.existsSync(oldAbs)) {
-        try { fs.renameSync(oldAbs, newAbs); } catch (e) {}
+        safeMoveFile(oldAbs, newAbs);
       }
       await dbRun('UPDATE procurement_files SET file_path = ? WHERE id = ?', [newRel, pf.id]);
     }
@@ -815,6 +898,8 @@ async function reorderEntitySequence(tableName, id, targetPositionInput) {
 }
 
 // ==================== 6. 系统设置 API（主体、下拉预设、默认筛选视图、分段编号规则） ====================
+let lastExpiryCheckDate = '';
+
 app.get('/api/settings/our-entity', async (req, res) => {
   const val = await getSetting('our_entity', 'ABC公司');
   res.json({ success: true, our_entity: val });
@@ -839,6 +924,7 @@ app.get('/api/settings/presets', async (req, res) => {
 app.post('/api/settings/presets', async (req, res) => {
   if (req.body.reset_defaults) {
     await setSetting('dropdown_presets', JSON.stringify(DEFAULT_PRESETS));
+    lastExpiryCheckDate = '';
     return res.json({ success: true, presets: DEFAULT_PRESETS });
   }
   const incoming = req.body.presets || {};
@@ -853,6 +939,7 @@ app.post('/api/settings/presets', async (req, res) => {
     }
   }
   await setSetting('dropdown_presets', JSON.stringify(merged));
+  lastExpiryCheckDate = '';
   res.json({ success: true, presets: merged });
 });
 
@@ -1015,7 +1102,7 @@ app.get('/api/procurements/next-no', async (req, res) => {
   res.json({ success: true, ...result });
 });
 
-// ==================== 7. 合同状态过期动态识别与表头列筛选通用引擎 ====================
+// ==================== 7. 合同状态过期动态识别与批量预加载（消除 N+1 查询） ====================
 async function getDynamicStatusPairFromPresets() {
   try {
     const raw = await getSetting('dropdown_presets', JSON.stringify(DEFAULT_PRESETS));
@@ -1029,8 +1116,9 @@ async function getDynamicStatusPairFromPresets() {
   }
 }
 
-async function autoRefreshExpiredContractStatuses() {
+async function autoRefreshExpiredContractStatuses(force = false) {
   const today = getLocalTodayStr();
+  if (!force && lastExpiryCheckDate === today) return;
   const { activeLabel, expiredLabel } = await getDynamicStatusPairFromPresets();
   const rows = await dbAll("SELECT id, status, expiry_date FROM contracts WHERE expiry_date != ''");
   for (const r of rows) {
@@ -1042,6 +1130,7 @@ async function autoRefreshExpiredContractStatuses() {
       await dbRun('UPDATE contracts SET status = ? WHERE id = ?', [activeLabel, r.id]);
     }
   }
+  lastExpiryCheckDate = today;
 }
 
 function normalizeCounterpartiesArray(rawJson) {
@@ -1111,6 +1200,42 @@ async function hydrateContractRow(row) {
   };
 }
 
+/**
+ * 批量预加载所有合同及其关联数据（将 N*3 次 SQL 查询降为常数级 4 次查询）
+ */
+async function hydrateContractRowsBatch(rows) {
+  if (!rows || rows.length === 0) return [];
+  const allRelFiles = await dbAll('SELECT * FROM contract_related_files ORDER BY id ASC');
+  const allProcs = await dbAll('SELECT * FROM procurements');
+  const allProcFiles = await dbAll('SELECT * FROM procurement_files ORDER BY id ASC');
+
+  const relMap = new Map();
+  for (const rf of allRelFiles) {
+    if (!relMap.has(rf.contract_id)) relMap.set(rf.contract_id, []);
+    relMap.get(rf.contract_id).push(rf);
+  }
+
+  const procFilesMap = new Map();
+  for (const pf of allProcFiles) {
+    if (!procFilesMap.has(pf.procurement_id)) procFilesMap.set(pf.procurement_id, []);
+    procFilesMap.get(pf.procurement_id).push(pf);
+  }
+
+  const procMap = new Map();
+  for (const p of allProcs) {
+    procMap.set(p.id, { ...p, files: procFilesMap.get(p.id) || [] });
+  }
+
+  return rows.map((row) => ({
+    ...row,
+    need_renewal: Number(row.need_renewal || 0),
+    renewal_status: row.renewal_status || (Number(row.need_renewal || 0) ? '待续期/另签' : '无'),
+    counterparties: normalizeCounterpartiesArray(row.counterparties_json),
+    related_files: relMap.get(row.id) || [],
+    linked_procurement: row.procurement_id ? (procMap.get(row.procurement_id) || null) : null
+  }));
+}
+
 async function hydrateProcurementRow(row) {
   if (!row) return null;
   const files = await dbAll('SELECT * FROM procurement_files WHERE procurement_id = ? ORDER BY id ASC', [row.id]);
@@ -1125,6 +1250,46 @@ async function hydrateProcurementRow(row) {
     files,
     linked_contract: linkedContract || null
   };
+}
+
+/**
+ * 批量预加载所有采购立项及其关联合同（将 N*2 次 SQL 查询降为常数级 3 次查询）
+ */
+async function hydrateProcurementRowsBatch(rows) {
+  if (!rows || rows.length === 0) return [];
+  const allProcFiles = await dbAll('SELECT * FROM procurement_files ORDER BY id ASC');
+  const allContracts = await dbAll('SELECT id, seq_no, contract_no, contract_name, attachment_path, procurement_id FROM contracts');
+
+  const procFilesMap = new Map();
+  for (const pf of allProcFiles) {
+    if (!procFilesMap.has(pf.procurement_id)) procFilesMap.set(pf.procurement_id, []);
+    procFilesMap.get(pf.procurement_id).push(pf);
+  }
+
+  const contractByIdMap = new Map();
+  const contractByProcIdMap = new Map();
+  for (const c of allContracts) {
+    const summary = {
+      id: c.id,
+      seq_no: c.seq_no,
+      contract_no: c.contract_no,
+      contract_name: c.contract_name,
+      attachment_path: c.attachment_path
+    };
+    contractByIdMap.set(c.id, summary);
+    if (c.procurement_id) contractByProcIdMap.set(c.procurement_id, summary);
+  }
+
+  return rows.map((row) => {
+    const linkedContract = (row.contract_id && contractByIdMap.get(row.contract_id)) ||
+                           contractByProcIdMap.get(row.id) ||
+                           null;
+    return {
+      ...row,
+      files: procFilesMap.get(row.id) || [],
+      linked_contract: linkedContract
+    };
+  });
 }
 
 function extractContractColValuesServer(row, col) {
@@ -1162,12 +1327,9 @@ function extractProcColValuesServer(row, col) {
 }
 
 async function queryFilteredContracts(query = {}) {
-  await autoRefreshExpiredContractStatuses();
+  await autoRefreshExpiredContractStatuses(false);
   const rows = await dbAll('SELECT * FROM contracts');
-  const hydrated = [];
-  for (const r of rows) {
-    hydrated.push(await hydrateContractRow(r));
-  }
+  const hydrated = await hydrateContractRowsBatch(rows);
 
   if (query.mode === 'all') {
     return hydrated.sort((a, b) => String(a.seq_no).localeCompare(String(b.seq_no), 'zh-CN', { numeric: true }));
@@ -1257,10 +1419,7 @@ async function queryFilteredContracts(query = {}) {
 
 async function queryFilteredProcurements(query = {}) {
   const rows = await dbAll('SELECT * FROM procurements');
-  const hydrated = [];
-  for (const r of rows) {
-    hydrated.push(await hydrateProcurementRow(r));
-  }
+  const hydrated = await hydrateProcurementRowsBatch(rows);
 
   if (query.mode === 'all') {
     return hydrated.sort((a, b) => String(a.seq_no).localeCompare(String(b.seq_no), 'zh-CN', { numeric: true }));
@@ -1321,7 +1480,7 @@ async function queryFilteredProcurements(query = {}) {
   return list;
 }
 
-// ==================== 8. Excel 专业样式导出引擎与路由（必须注册在 /:id 动态路由之前，防止路由遮蔽） ====================
+// ==================== 8. Excel 专业样式导出引擎与路由（注册在 /:id 动态路由之前，防止路由遮蔽） ====================
 const BORDER_THIN = {
   top: { style: 'thin', color: { rgb: 'CBD5E1' } },
   bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
@@ -1659,6 +1818,7 @@ app.get('/api/export/excel', async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(`企业合同台账_${getLocalTodayStr()}.xlsx`)}"`);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.send(buf);
+    if (typeof global.gc === 'function') setImmediate(() => { try { global.gc(); } catch (e) {} });
   } catch (err) {
     res.status(500).send('导出失败: ' + err.message);
   }
@@ -1674,6 +1834,7 @@ app.get('/api/procurements/export', async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(`企业采购立项台账_${getLocalTodayStr()}.xlsx`)}"`);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.send(buf);
+    if (typeof global.gc === 'function') setImmediate(() => { try { global.gc(); } catch (e) {} });
   } catch (err) {
     res.status(500).send('导出失败: ' + err.message);
   }
@@ -1690,6 +1851,7 @@ app.get('/api/export/combined', async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(`企业合同与采购项目总台账_${getLocalTodayStr()}.xlsx`)}"`);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.send(buf);
+    if (typeof global.gc === 'function') setImmediate(() => { try { global.gc(); } catch (e) {} });
   } catch (err) {
     res.status(500).send('导出失败: ' + err.message);
   }
@@ -1726,7 +1888,7 @@ async function storeContractUploadedFiles(contractId, filesObj) {
     if (row.attachment_path) safeUnlink(path.join(uploadDir, row.attachment_path));
     const ext = path.extname(decodeFilename(f.originalname)) || '.pdf';
     const newRel = `${baseName}${ext}`;
-    fs.renameSync(f.path, path.join(uploadDir, newRel));
+    safeMoveFile(f.path, path.join(uploadDir, newRel));
     await dbRun('UPDATE contracts SET attachment_path = ? WHERE id = ?', [newRel, contractId]);
   }
 
@@ -1744,7 +1906,7 @@ async function storeContractUploadedFiles(contractId, filesObj) {
         destName = `${stem}_${Date.now().toString().slice(-4)}${ext}`;
       }
       const relPath = `${folderRel}/${destName}`;
-      fs.renameSync(rf.path, path.join(uploadDir, relPath));
+      safeMoveFile(rf.path, path.join(uploadDir, relPath));
       await dbRun(
         'INSERT INTO contract_related_files (contract_id, file_path, file_original_name) VALUES (?, ?, ?)',
         [contractId, relPath, origName]
@@ -1773,6 +1935,7 @@ app.post('/api/contracts', contractUploadMiddleware, async (req, res) => {
     const contractNo = String(b.contract_no || '').trim();
     const contractName = String(b.contract_name || '').trim();
     if (!contractNo || !contractName) {
+      cleanupReqTempFiles(req);
       return res.status(400).json({ success: false, message: '合同编号与合同名称不能为空' });
     }
 
@@ -1827,6 +1990,7 @@ app.post('/api/contracts', contractUploadMiddleware, async (req, res) => {
 
     res.json({ success: true, id: newId });
   } catch (err) {
+    cleanupReqTempFiles(req);
     res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -1835,11 +1999,19 @@ app.put('/api/contracts/:id', contractUploadMiddleware, async (req, res) => {
   try {
     const id = Number(req.params.id);
     const existing = await dbGet('SELECT * FROM contracts WHERE id = ?', [id]);
-    if (!existing) return res.status(404).json({ success: false, message: '合同不存在' });
+    if (!existing) {
+      cleanupReqTempFiles(req);
+      return res.status(404).json({ success: false, message: '合同不存在' });
+    }
 
     const b = req.body;
     const contractNo = String(b.contract_no || '').trim();
     const contractName = String(b.contract_name || '').trim();
+    if (!contractNo || !contractName) {
+      cleanupReqTempFiles(req);
+      return res.status(400).json({ success: false, message: '合同编号与合同名称不能为空' });
+    }
+
     const signDate = normalizeSmartDate(b.sign_date);
     const startDate = normalizeSmartDate(b.start_date);
     const expiryDate = normalizeSmartDate(b.expiry_date);
@@ -1891,6 +2063,7 @@ app.put('/api/contracts/:id', contractUploadMiddleware, async (req, res) => {
 
     res.json({ success: true, id });
   } catch (err) {
+    cleanupReqTempFiles(req);
     res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -1955,6 +2128,7 @@ app.post('/api/contracts/:id/attachment', upload.single('attachment'), async (re
     const updated = await dbGet('SELECT attachment_path FROM contracts WHERE id = ?', [id]);
     res.json({ success: true, attachment_path: updated.attachment_path });
   } catch (err) {
+    cleanupReqTempFiles(req);
     res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -1966,6 +2140,7 @@ app.post('/api/contracts/:id/related-files', upload.array('related_files', 30), 
     const list = await dbAll('SELECT * FROM contract_related_files WHERE contract_id = ? ORDER BY id ASC', [id]);
     res.json({ success: true, related_files: list });
   } catch (err) {
+    cleanupReqTempFiles(req);
     res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -2026,7 +2201,7 @@ async function storeProcurementUploadedFiles(procId, filesArr) {
       destName = `${stem}_${Date.now().toString().slice(-4)}${ext}`;
     }
     const relPath = `${folderRel}/${destName}`;
-    fs.renameSync(f.path, path.join(uploadDir, relPath));
+    safeMoveFile(f.path, path.join(uploadDir, relPath));
     await dbRun(
       'INSERT INTO procurement_files (procurement_id, file_path, file_original_name) VALUES (?, ?, ?)',
       [procId, relPath, origName]
@@ -2040,6 +2215,7 @@ app.post('/api/procurements', upload.array('procurement_files', 30), async (req,
     const procNo = String(b.procurement_no || '').trim();
     const projName = String(b.project_name || '').trim();
     if (!procNo || !projName) {
+      cleanupReqTempFiles(req);
       return res.status(400).json({ success: false, message: '立项编号与项目名称不能为空' });
     }
 
@@ -2083,6 +2259,7 @@ app.post('/api/procurements', upload.array('procurement_files', 30), async (req,
 
     res.json({ success: true, id: newId });
   } catch (err) {
+    cleanupReqTempFiles(req);
     res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -2091,9 +2268,19 @@ app.put('/api/procurements/:id', upload.array('procurement_files', 30), async (r
   try {
     const id = Number(req.params.id);
     const existing = await dbGet('SELECT * FROM procurements WHERE id = ?', [id]);
-    if (!existing) return res.status(404).json({ success: false, message: '采购立项不存在' });
+    if (!existing) {
+      cleanupReqTempFiles(req);
+      return res.status(404).json({ success: false, message: '采购立项不存在' });
+    }
 
     const b = req.body;
+    const procNo = String(b.procurement_no || '').trim();
+    const projName = String(b.project_name || '').trim();
+    if (!procNo || !projName) {
+      cleanupReqTempFiles(req);
+      return res.status(400).json({ success: false, message: '立项编号与项目名称不能为空' });
+    }
+
     const contractId = b.contract_id ? Number(b.contract_id) : null;
     const hasContract = contractId ? '是' : (b.has_contract || '否');
 
@@ -2105,8 +2292,8 @@ app.put('/api/procurements/:id', upload.array('procurement_files', 30), async (r
         deal_amount = ?, has_contract = ?, contract_id = ?, contract_no_manual = ?, remark = ?
        WHERE id = ?`,
       [
-        String(b.procurement_no || '').trim(),
-        String(b.project_name || '').trim(),
+        procNo,
+        projName,
         b.project_type || '服务类项目',
         b.cost_department || '',
         Number(b.budget_amount || 0),
@@ -2136,6 +2323,7 @@ app.put('/api/procurements/:id', upload.array('procurement_files', 30), async (r
 
     res.json({ success: true, id });
   } catch (err) {
+    cleanupReqTempFiles(req);
     res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -2177,6 +2365,7 @@ app.post('/api/procurements/:id/files', upload.array('procurement_files', 30), a
     const files = await dbAll('SELECT * FROM procurement_files WHERE procurement_id = ? ORDER BY id ASC', [id]);
     res.json({ success: true, files });
   } catch (err) {
+    cleanupReqTempFiles(req);
     res.status(500).json({ success: false, message: err.message });
   }
 });
