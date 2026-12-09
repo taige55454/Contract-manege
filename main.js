@@ -3,13 +3,13 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 
-// 纯浏览器模式：禁用内置 GPU 硬件加速，将 V8 堆内存上限设为稳妥的 256MB
+// 纯浏览器模式：禁用内置 GPU 硬件加速，将 V8 堆内存上限设为稳妥的 512MB（防大附件上传与大表 Excel 导出 OOM）
 app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('disable-gpu');
 app.commandLine.appendSwitch('disable-software-rasterizer');
 app.commandLine.appendSwitch('disable-extensions');
 app.commandLine.appendSwitch('disable-sync');
-app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256 --expose-gc');
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512 --expose-gc');
 
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
@@ -96,6 +96,10 @@ function setupTrayAndLaunchBrowser(port, dataRoot) {
   lanAppUrl = `http://${lanIp}:${port}`;
   dataRootDir = dataRoot;
 
+  if (tray) {
+    try { tray.destroy(); } catch (e) {}
+  }
+
   tray = new Tray(createBuiltinTrayIcon());
   tray.setToolTip(`企业合同台账管理系统 (端口: ${port})\n本机免密: ${localAppUrl}\n内网凭口令访问: ${lanAppUrl}`);
 
@@ -134,7 +138,6 @@ function setupTrayAndLaunchBrowser(port, dataRoot) {
 
   tray.setContextMenu(contextMenu);
   tray.on('click', () => openInSystemBrowser());
-  tray.on('double-click', () => openInSystemBrowser());
 
   openInSystemBrowser();
   setTimeout(() => triggerMainGC(), 1500);
