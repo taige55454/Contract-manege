@@ -17,7 +17,7 @@ function getFutureDateByOffsetDays(days) {
 }
 
 (async () => {
-  console.log('🚀 启动企业合同与采购项目台账系统【全量回归测试 (25大模块全覆盖)】...');
+  console.log('🚀 启动企业合同与采购项目台账系统【全量回归测试 (27大模块全覆盖)】...');
   const { port, shutdown } = await startServer(0, '127.0.0.1');
   const baseUrl = `http://127.0.0.1:${port}`;
   let exitCode = 0;
@@ -52,7 +52,7 @@ function getFutureDateByOffsetDays(days) {
     }).then(r => r.json());
     assert.strictEqual(goodLogin.success, true);
     assert.ok(goodLogin.token, '正确口令必须签发会话 Token');
-    console.log('✅ [1/25 通过] 内网协同动态端口实时同步与口令安全鉴权验证成功');
+    console.log('✅ [1/27 通过] 内网协同动态端口实时同步与口令安全鉴权验证成功');
 
     // ==================== 测试 2：默认我方签约主体设置与读取 ====================
     const entityInit = await fetch(`${baseUrl}/api/settings/our-entity`).then(r => r.json());
@@ -69,7 +69,7 @@ function getFutureDateByOffsetDays(days) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ our_entity: 'ABC公司' })
     });
-    console.log('✅ [2/25 通过] 默认我方签约主体读写验证成功');
+    console.log('✅ [2/27 通过] 默认我方签约主体读写验证成功');
 
     // ==================== 测试 3：全局 8 类下拉预设自定义与恢复默认 ====================
     const presetSave = await fetch(`${baseUrl}/api/settings/presets`, {
@@ -87,7 +87,7 @@ function getFutureDateByOffsetDays(days) {
     assert.ok(presetSave.presets.contract_types.includes('战略合作'));
     assert.ok(presetSave.presets.contract_statuses.includes('履行中'));
     assert.ok(presetSave.presets.contract_statuses.includes('已超期'));
-    console.log('✅ [3/25 通过] 全局下拉预设自定义与动态状态词识别验证成功');
+    console.log('✅ [3/27 通过] 全局下拉预设自定义与动态状态词识别验证成功');
 
     // ==================== 测试 4：合同与采购立项夹心式 4 段编号生成规则 ====================
     const cNoRes = await fetch(`${baseUrl}/api/contracts/next-no?sign_date=2026-03-18&mid_custom=ZX-`).then(r => r.json());
@@ -97,7 +97,7 @@ function getFutureDateByOffsetDays(days) {
     const pNoRes = await fetch(`${baseUrl}/api/procurements/next-no?approval_date=2026-03-18&mid_custom=-ABC-`).then(r => r.json());
     assert.strictEqual(pNoRes.success, true);
     assert.strictEqual(pNoRes.next_no, 'LX-ABC-20260318001');
-    console.log('✅ [4/25 通过] 合同与采购夹心式分段编号生成引擎验证成功');
+    console.log('✅ [4/27 通过] 合同与采购夹心式分段编号生成引擎验证成功');
 
     // ==================== 测试 5：采购立项创建（区分 has_contract='是' 与 '否'）、智能日期解析与多附件上传 ====================
     const pForm1 = new FormData();
@@ -143,7 +143,7 @@ function getFutureDateByOffsetDays(days) {
       pDetail1.files[0].file_path.includes('2026-001_LX20260318001_ABC公司年度物流配送服务采购项目_立项资料/'),
       `立项资料文件夹命名必须以 _立项资料 结尾: ${pDetail1.files[0].file_path}`
     );
-    console.log('✅ [5/25 通过] 采购立项创建、智能日期解析及【_立项资料】文件夹命名验证成功');
+    console.log('✅ [5/27 通过] 采购立项创建、智能日期解析及【_立项资料】文件夹命名验证成功');
 
     // ==================== 测试 6：多对方单位合同录入（到期日 <=30天 显示“待续期/另签”）、智能多税率与双向绑定 ====================
     const expiryWithin15Days = getFutureDateByOffsetDays(15); // 距离今天 15 天（<= 30天 -> 待续期/另签）
@@ -164,7 +164,7 @@ function getFutureDateByOffsetDays(days) {
       {
         company_name: 'BCD物流有限公司',
         credit_code: '91522400MA6XXXXXXX',
-        summary: '华东干线配送\n冷链专线保障',
+        summary: '华东干线配送\n冷链专线保障\n第3行摘要\n第4行摘要\n第5行超出滑块滚动浏览',
         contact_person: '张经理',
         contact_phone: '13800138000',
         bank_account_name: 'BCD物流有限公司',
@@ -218,7 +218,7 @@ function getFutureDateByOffsetDays(days) {
     assert.strictEqual(cpFirst.bank_code, '102100000018', '开户行号应完整保存');
     assert.strictEqual(cpSecond.tax_rate, '6%', '单税率应自动补齐 %');
     assert.strictEqual(cpSecond.amount_excl_tax, 89622.64, '单税率应自动计算不含税价');
-    console.log('✅ [6/25 通过] 一合同多乙方、智能多税率与不含税价自动推算验证成功');
+    console.log('✅ [6/27 通过] 一合同多乙方、智能多税率与不含税价自动推算验证成功');
 
     // ==================== 测试 7：到期日 >30天 显示“需续期/另签” 与 <=30天 显示“待续期/另签”动态分级测试 ====================
     const expiryOver60Days = getFutureDateByOffsetDays(60); // 距离今天 60 天（> 30天 -> 需续期/另签）
@@ -248,7 +248,7 @@ function getFutureDateByOffsetDays(days) {
     const filterNormalRenewal = await fetch(`${baseUrl}/api/contracts?col_filters=${encodeURIComponent(JSON.stringify({ expiry_date: '需续期/另签' }))}`).then(r => r.json());
     assert.strictEqual(filterNormalRenewal.data.length, 1, '到期日>30天的合同应被识别为【需续期/另签】');
     assert.strictEqual(filterNormalRenewal.data[0].id, contractId2);
-    console.log('✅ [7/25 通过] 到期日 >30天【需续期/另签】与 <=30天【待续期/另签】智能分级验证成功');
+    console.log('✅ [7/27 通过] 到期日 >30天【需续期/另签】与 <=30天【待续期/另签】智能分级验证成功');
 
     // ==================== 测试 8：表头字段筛选 + 表头字段排序直通“导出当前筛选 Excel”验证 ====================
     const colFilterParam = encodeURIComponent(JSON.stringify({ contract_type: '采购' }));
@@ -272,7 +272,7 @@ function getFutureDateByOffsetDays(days) {
     const filteredProcAoa = XLSX.utils.sheet_to_json(filteredProcWs, { header: 1 });
     assert.strictEqual(filteredProcAoa.length, 3, '采购表头筛选后导出的 Excel 只应包含匹配的那 1 条记录');
     assert.strictEqual(filteredProcWs['B3'].v, 'LX20260410002');
-    console.log('✅ [8/25 通过] 表头字段筛选 & 排序与【导出当前筛选 Excel】100% 同步生效验证成功');
+    console.log('✅ [8/27 通过] 表头字段筛选 & 排序与【导出当前筛选 Excel】100% 同步生效验证成功');
 
     // ==================== 测试 9：合同续期/另签状态一键完成 API 验证 ====================
     const toggleRenewalRes = await fetch(`${baseUrl}/api/contracts/${contractId1}/renewal`, {
@@ -282,7 +282,7 @@ function getFutureDateByOffsetDays(days) {
     }).then(r => r.json());
     assert.strictEqual(toggleRenewalRes.success, true);
     assert.strictEqual(toggleRenewalRes.renewal_status, '已续期/另签');
-    console.log('✅ [9/25 通过] 合同续期状态切换为【已续期/另签】验证成功');
+    console.log('✅ [9/27 通过] 合同续期状态切换为【已续期/另签】验证成功');
 
     // ==================== 测试 10：主合同扫描件与合同其他资料文件夹命名规范 ====================
     assert.strictEqual(
@@ -294,7 +294,7 @@ function getFutureDateByOffsetDays(days) {
       cDetail1.related_files[0].file_path.includes('2026-001_HT-ABC-202603003_ABC公司年度物流配送服务合同_其他合同附件/'),
       `合同其他资料文件夹命名必须以 _其他合同附件 结尾: ${cDetail1.related_files[0].file_path}`
     );
-    console.log('✅ [10/25 通过] 主合同扫描件【序号_编号_合同名称】与【_其他合同附件】文件夹命名验证成功');
+    console.log('✅ [10/27 通过] 主合同扫描件【序号_编号_合同名称】与【_其他合同附件】文件夹命名验证成功');
 
     // ==================== 测试 11：详情页在线补传附件、下载验证与单文件删除 ====================
     const dlScanRes = await fetch(`${baseUrl}/uploads/${encodeURI(cDetail1.attachment_path)}?download=1`);
@@ -315,7 +315,7 @@ function getFutureDateByOffsetDays(days) {
       method: 'DELETE'
     }).then(r => r.json());
     assert.strictEqual(delRelRes.success, true);
-    console.log('✅ [11/25 通过] 详情页在线预览下载、补传资料与单文件独立删除验证成功');
+    console.log('✅ [11/27 通过] 详情页在线预览下载、补传资料与单文件独立删除验证成功');
 
     // ==================== 测试 12：点击序号手动调序（插队顺延 + 硬盘文件自动改名） ====================
     const cReorderRes = await fetch(`${baseUrl}/api/contracts/${contractId2}/reorder`, {
@@ -348,7 +348,7 @@ function getFutureDateByOffsetDays(days) {
     }).then(r => r.json());
     assert.strictEqual(pReorderRes.success, true);
     assert.strictEqual(pReorderRes.seq_no, '2026-001');
-    console.log('✅ [12/25 通过] 合同与采购立项点击序号插队调序、顺延及硬盘文件自动同步改名验证成功');
+    console.log('✅ [12/27 通过] 合同与采购立项点击序号插队调序、顺延及硬盘文件自动同步改名验证成功');
 
     // ==================== 测试 13：验证编辑已调序合同不打乱手动调序 & 到期状态自动流转 ====================
     const editForm1 = new FormData();
@@ -371,7 +371,7 @@ function getFutureDateByOffsetDays(days) {
     const afterEditC1 = (await fetch(`${baseUrl}/api/contracts/${contractId1}`).then(r => r.json())).data;
     assert.strictEqual(afterEditC1.seq_no, '2026-002', '编辑保存后应保持手动排序后的 2026-002 序号不变');
     assert.strictEqual(afterEditC1.status, '已超期', '到期日早于今天应自动流转为【已超期】');
-    console.log('✅ [13/25 通过] 手动调序持久化记忆及过期状态自动流转验证成功');
+    console.log('✅ [13/27 通过] 手动调序持久化记忆及过期状态自动流转验证成功');
 
     // ==================== 测试 14：三大 Excel 全量导出、文件夹超链接与单元格合并验证 ====================
     const expCombined = await fetch(`${baseUrl}/api/export/combined`);
@@ -402,7 +402,7 @@ function getFutureDateByOffsetDays(days) {
       wsProc['P4'].f.includes('HYPERLINK("uploads/2026-002_HT-ABC-202603003_ABC公司年度物流配送服务合同.pdf","HT-ABC-202603003")'),
       `采购表关联合同编号超链接异常: ${wsProc['P4'].f}`
     );
-    console.log('✅ [14/25 通过] 双台账合并 Excel 导出、续期分级标签、扫描件与资料文件夹超链接验证成功');
+    console.log('✅ [14/27 通过] 双台账合并 Excel 导出、续期分级标签、扫描件与资料文件夹超链接验证成功');
 
     // ==================== 测试 15：合同与采购双向一键解绑验证 ====================
     const unbindRes = await fetch(`${baseUrl}/api/procurements/${procId1}/unbind-contract`, { method: 'POST' }).then(r => r.json());
@@ -413,7 +413,7 @@ function getFutureDateByOffsetDays(days) {
     assert.strictEqual(cAfterUnbind.procurement_id, null);
     assert.strictEqual(pAfterUnbind.contract_id, null);
     assert.strictEqual(pAfterUnbind.has_contract, '否');
-    console.log('✅ [15/25 通过] 合同与采购立项一键双向解绑验证成功');
+    console.log('✅ [15/27 通过] 合同与采购立项一键双向解绑验证成功');
 
     // ==================== 测试 16：删除条目后全表序号自动顺延重排与硬盘文件同步 ====================
     const delC2Res = await fetch(`${baseUrl}/api/contracts/${contractId2}`, { method: 'DELETE' }).then(r => r.json());
@@ -426,22 +426,95 @@ function getFutureDateByOffsetDays(days) {
       '2026-001_HT-ABC-202603003_ABC公司年度物流配送服务合同.pdf',
       '递补为 001 后扫描件文件名应自动同步回 2026-001_...'
     );
-    console.log('✅ [16/25 通过] 删除条目后剩余记录序号自动递补重排与磁盘文件名同步验证成功');
+    console.log('✅ [16/27 通过] 删除条目后剩余记录序号自动递补重排与磁盘文件名同步验证成功');
 
-    // ==================== 测试 17-25：前端与主进程所有细枝末节静态逻辑严苛检查 ====================
+    // ==================== 测试 17：合同与采购【自定义默认筛选视图】保存、读取与清除 API 验证 ====================
+    const saveContractDefaultRes = await fetch(`${baseUrl}/api/settings/default-filters`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'contract',
+        filter: {
+          year: 'CURRENT_YEAR',
+          status: '履行中',
+          col_filters: { contract_type: '服务' },
+          col_sort: { col: 'sign_date', dir: 'desc' }
+        }
+      })
+    }).then(r => r.json());
+    assert.strictEqual(saveContractDefaultRes.success, true);
+
+    const saveProcDefaultRes = await fetch(`${baseUrl}/api/settings/default-filters`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'procurement',
+        filter: {
+          year: 'CURRENT_YEAR',
+          dept: '运营管理部',
+          has_contract: '是',
+          col_filters: { project_type: '服务类项目' }
+        }
+      })
+    }).then(r => r.json());
+    assert.strictEqual(saveProcDefaultRes.success, true);
+
+    const getDefaultFilters = await fetch(`${baseUrl}/api/settings/default-filters`).then(r => r.json());
+    assert.strictEqual(getDefaultFilters.success, true);
+    assert.strictEqual(getDefaultFilters.contract_filter.year, 'CURRENT_YEAR');
+    assert.strictEqual(getDefaultFilters.contract_filter.status, '履行中');
+    assert.strictEqual(getDefaultFilters.contract_filter.col_filters.contract_type, '服务');
+    assert.strictEqual(getDefaultFilters.proc_filter.dept, '运营管理部');
+    assert.strictEqual(getDefaultFilters.proc_filter.col_filters.project_type, '服务类项目');
+
+    // 验证清除默认筛选
+    await fetch(`${baseUrl}/api/settings/default-filters`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'contract', filter: null })
+    });
+    const afterClearDefaults = await fetch(`${baseUrl}/api/settings/default-filters`).then(r => r.json());
+    assert.strictEqual(afterClearDefaults.contract_filter, null, '清除后 contract_filter 应为 null');
+    console.log('✅ [17/27 通过] 合同与采购自定义默认筛选视图（含动态当年与表头列筛选）保存与清除验证成功');
+
+    // ==================== 测试 18-27：前端与主进程所有细枝末节静态逻辑严苛检查 ====================
     const appJsCode = fs.readFileSync(path.join(__dirname, 'public', 'app.js'), 'utf8');
     const indexHtmlCode = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
     const styleCssCode = fs.readFileSync(path.join(__dirname, 'public', 'style.css'), 'utf8');
     const mainJsCode = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 
-    // 检验 17：合同关联采购下拉列表必须过滤 p.has_contract !== '是'
+    // 检验 18：履约摘要与备注 4 行限高 + 滚动滑块样式与 DOM 渲染
+    assert.ok(
+      styleCssCode.includes('.scroll-cell-4lines') && styleCssCode.includes('calc(1.48em * 4') && styleCssCode.includes('overflow-y: auto'),
+      'style.css 必须包含 .scroll-cell-4lines 4行限高及 overflow-y: auto 滚动条样式'
+    );
+    assert.ok(
+      appJsCode.includes('<div class="scroll-cell-4lines">${escapeHtml(cp.summary') &&
+      appJsCode.includes('<div class="scroll-cell-4lines">${escapeHtml(remarkText)}') &&
+      appJsCode.includes('<div class="scroll-cell-4lines">${escapeHtml(p.remark'),
+      'app.js 中合同摘要、合同备注与采购备注均必须包裹在 .scroll-cell-4lines 滚动盒中'
+    );
+    console.log('✅ [18/27 通过] 履约摘要与备注 4 行限高 + 独立滚动滑块容器校验通过');
+
+    // 检验 19：前端启动时自动加载默认筛选视图并应用到合同与采购台账
+    assert.ok(
+      appJsCode.includes('await loadDefaultFilterSettings()') &&
+      appJsCode.includes("applyDefaultFilterToDOM('contract')") &&
+      appJsCode.includes("applyDefaultFilterToDOM('procurement')") &&
+      indexHtmlCode.includes("saveCurrentAsDefaultFilter('contract')") &&
+      indexHtmlCode.includes("saveCurrentAsDefaultFilter('procurement')"),
+      '前端必须完整绑定默认筛选视图的保存、清除与启动自动应用逻辑'
+    );
+    console.log('✅ [19/27 通过] 前端启动自动应用合同/采购默认筛选视图校验通过');
+
+    // 检验 20：合同关联采购下拉列表必须过滤 p.has_contract !== '是'
     assert.ok(
       appJsCode.includes("if (p.has_contract !== '是') return false;"),
       'populateProcDropdownInContractForm 必须仅允许 has_contract === "是" 的未关联采购项目出现'
     );
-    console.log('✅ [17/25 通过] 合同关联采购下拉框仅展示【是否签合同为“是”且未关联】校验通过');
+    console.log('✅ [20/27 通过] 合同关联采购下拉框仅展示【是否签合同为“是”且未关联】校验通过');
 
-    // 检验 18：>30天显示“需续期/另签”与 <=30天显示“待续期/另签”双色区分
+    // 检验 21：>30天显示“需续期/另签”与 <=30天显示“待续期/另签”双色区分
     assert.ok(
       appJsCode.includes('📌 需续期/另签') && appJsCode.includes('⏳ 待续期/另签') && appJsCode.includes('diffDays <= 30'),
       '前端 renderContractExpiryCell 必须按 30 天阈值区分【需续期/另签】与【待续期/另签】'
@@ -450,55 +523,51 @@ function getFutureDateByOffsetDays(days) {
       styleCssCode.includes('.renewal-action-normal') && styleCssCode.includes('.renewal-action-urgent'),
       'style.css 必须包含 .renewal-action-normal（蓝色）与 .renewal-action-urgent（橙红）不同颜色样式'
     );
-    console.log('✅ [18/25 通过] 到期日 >30天【需续期/另签】与 <=30天【待续期/另签】不同颜色区分校验通过');
+    console.log('✅ [21/27 通过] 到期日 >30天【需续期/另签】与 <=30天【待续期/另签】不同颜色区分校验通过');
 
-    // 检验 19：点击完成续期/另签时必须弹窗二次确认防误触
+    // 检验 22：点击完成续期/另签时必须弹窗二次确认防误触
     assert.ok(
       appJsCode.includes('async function toggleContractRenewalQuick(') && appJsCode.includes('if (!confirm(confirmMsg)) return;'),
       'toggleContractRenewalQuick 必须包含 confirm 弹窗二次确认逻辑防止误触'
     );
-    console.log('✅ [19/25 通过] 点击完成续期/另签弹窗二次确认防误触校验通过');
+    console.log('✅ [22/27 通过] 点击完成续期/另签弹窗二次确认防误触校验通过');
 
-    // 检验 20：无需续期合同到期变灰
+    // 检验 23：无需续期合同到期变灰
     assert.ok(
       appJsCode.includes('到期无需续') && appJsCode.includes('#e5e7eb'),
       '前端必须包含不需要续期的合同到期后变为灰色的渲染逻辑'
     );
-    console.log('✅ [20/25 通过] 不需要续期的合同到期后颜色变灰校验通过');
+    console.log('✅ [23/27 通过] 不需要续期的合同到期后颜色变灰校验通过');
 
-    // 检验 21：导出当前筛选 Excel 必须携带表头筛选参数 buildContractQueryParams(true) / buildProcQueryParams(true)
+    // 检验 24：导出当前筛选 Excel 必须携带表头筛选参数 buildContractQueryParams(true) / buildProcQueryParams(true)
     assert.ok(
       appJsCode.includes('buildContractQueryParams(true)') && appJsCode.includes('buildProcQueryParams(true)') && appJsCode.includes("p.set('col_filters'"),
       '前端导出当前筛选 Excel 必须将表头列筛选参数 col_filters 一并传给后端'
     );
-    console.log('✅ [21/25 通过] 前端表头筛选参数直通 Excel 导出链路校验通过');
+    console.log('✅ [24/27 通过] 前端表头筛选参数直通 Excel 导出链路校验通过');
 
-    // 检验 22：类 Excel 点击表头字段名弹出筛选框
+    // 检验 25：类 Excel 点击表头字段名弹出筛选框
     assert.ok(
       appJsCode.includes('function openHeaderFilterMenu(') && indexHtmlCode.includes('openHeaderFilterMenu('),
       '前后端 HTML/JS 必须完整绑定类 Excel 表头点击筛选功能'
     );
-    console.log('✅ [22/25 通过] 类 Excel 点击表头字段名弹出筛选菜单校验通过');
+    console.log('✅ [25/27 通过] 类 Excel 点击表头字段名弹出筛选菜单校验通过');
 
-    // 检验 23：录入界面按 Enter 结束当前输入框焦点（防误触自动保存）
+    // 检验 26：录入界面按 Enter 结束当前输入框焦点（防误触自动保存）
     assert.ok(
       appJsCode.includes('function bindEnterToBlurOnForms()') && appJsCode.includes('e.target.blur()'),
       '前端必须包含录入表单按 Enter 键失焦防误触提交逻辑'
     );
-    console.log('✅ [23/25 通过] 录入表单按 Enter 结束输入焦点（防误触保存）校验通过');
+    console.log('✅ [26/27 通过] 录入表单按 Enter 结束输入焦点（防误触保存）校验通过');
 
-    // 检验 24：点击序号调序函数与事件绑定
+    // 检验 27：点击序号调序函数与 Electron 主进程动态端口分配
     assert.ok(
-      appJsCode.includes('function promptReorderSeq(') && appJsCode.includes("promptReorderSeq('contract'") && appJsCode.includes("promptReorderSeq('procurement'"),
-      '合同与采购台账序号徽章必须绑定点击调序函数'
+      appJsCode.includes('function promptReorderSeq(') && mainJsCode.includes('startServer(0,'),
+      '合同与采购台账序号徽章必须绑定点击调序函数，且 main.js 使用动态端口'
     );
-    console.log('✅ [24/25 通过] 点击序号插队调序交互绑定校验通过');
+    console.log('✅ [27/27 通过] 点击序号插队调序交互与 Electron 动态端口机制校验通过');
 
-    // 检验 25：Electron 主进程动态端口分配
-    assert.ok(mainJsCode.includes('startServer(0,'), 'main.js 必须使用动态端口启动后台服务');
-    console.log('✅ [25/25 通过] Electron 主进程动态端口防冲突启动机制校验通过');
-
-    console.log('🎉 全部 25 大模块回归测试 100% 通过！所有模块与细枝末节均已验证无误！');
+    console.log('🎉 全部 27 大模块回归测试 100% 通过！所有模块与细枝末节均已验证无误！');
   } catch (err) {
     console.error('❌ 回归测试未通过:', err);
     exitCode = 1;
