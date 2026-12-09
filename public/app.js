@@ -36,6 +36,8 @@ let isFreeContractNoMode = false;
 let isFreeProcNoMode = false;
 let isSubmitting = false;
 let isSilentSyncing = false;
+let contractFetchSeq = 0;
+let procFetchSeq = 0;
 
 const LAN_TOKEN_KEY = 'cm_lan_session_token';
 
@@ -201,14 +203,6 @@ function pickDateToInput(pickerEl, targetInputId, isSignDate) {
   }
 }
 
-/**
- * 动态计算某条合同的续期显示标签：
- * - 未勾选需续期 -> '无需续期'
- * - 已完成续期 -> '已续期/另签'
- * - 未完成续期：
- *   - 距离到期日 > 30 天 -> '需续期/另签'
- *   - 距离到期日 <= 30 天（含超期） -> '待续期/另签'
- */
 function getContractRenewalDisplayLabel(c) {
   if (Number(c.need_renewal || 0) !== 1) return '无需续期';
   if (c.renewal_status === '已续期/另签') return '已续期/另签';
@@ -222,9 +216,6 @@ function getContractRenewalDisplayLabel(c) {
   return '需续期/另签';
 }
 
-/**
- * 渲染保证金/质保金到期日标签
- */
 function renderDueChip(dateStr, isReturned = false) {
   if (!dateStr) return '<span style="color:#9ca3af;">-</span>';
   if (isReturned) {
@@ -259,14 +250,6 @@ function renderDueChip(dateStr, isReturned = false) {
   return `<span class="due-chip" style="background:hsl(142, 72%, ${safeBgLight}%);color:hsl(142, 82%, 24%);border:1px solid hsl(142, 65%, 76%);font-weight:500;">${escapeHtml(dateStr)} (${diffDays}天)</span>`;
 }
 
-/**
- * 渲染【合同到期日】专属标签：
- * 1. 不需要续期的合同到期后（diffDays < 0）：变为灰色（`到期无需续`）；
- * 2. 勾选了需续期的合同：
- *    - 若已完成：显示绿色 `✅ 已续期/另签`；
- *    - 若未完成且距离到期日 > 30 天：显示蓝色 `📌 需续期/另签`（点击弹窗确认后完成）；
- *    - 若未完成且距离到期日 <= 30 天：显示橙红色 `⏳ 待续期/另签`（点击弹窗确认后完成）。
- */
 function renderContractExpiryCell(c) {
   const dateStr = c.expiry_date;
   if (!dateStr) return '<span style="color:#9ca3af;">-</span>';
@@ -1295,7 +1278,7 @@ async function promptReorderSeq(mode, id, currentSeqNo, codeNo) {
   }
 }
 
-// ==================== 9. 合同管理台账主表渲染与查询参数（包含表头列筛选与排序 + 4行限高滚动盒） ====================
+// ==================== 9. 合同管理台账主表渲染与查询参数（含并发乱序保护 + 4行限高滚动盒） ====================
 function buildContractQueryParams(includeHeaderColFilters = false) {
   const p = new URLSearchParams();
   const no = document.getElementById('filter_no')?.value.trim();
@@ -1333,9 +1316,11 @@ function buildContractQueryParams(includeHeaderColFilters = false) {
 }
 
 async function loadContracts() {
+  const reqId = ++contractFetchSeq;
   try {
     const params = buildContractQueryParams(false);
     const res = await apiFetch(`/api/contracts?${params.toString()}`);
+    if (reqId !== contractFetchSeq) return;
     const json = await res.json();
     if (!json.success) return;
     contractsCache = json.data || [];
@@ -1462,7 +1447,14 @@ function renderContractLedgerTable(rawList) {
   tbody.innerHTML = htmlRows.join('');
 }
 
-// ==================== 10. 合同新增/编辑弹窗与对方单位卡片 ====================
+// ==================== 10. 合同新增/编辑弹窗与对方单位卡片（支持移除后自动重编序号） ====================
+function renumberCounterpartyCards() {
+  document.querySelectorAll('#counterparties_container .party-card').forEach((card, i) => {
+    const titleSpan = card.querySelector('.party-card-header span');
+    if (titleSpan) titleSpan.textContent = `🏢 对方单位 #${i + 1}`;
+  });
+}
+
 function removeCounterpartyCard(btnEl) {
   const container = document.getElementById('counterparties_container');
   if (!container) return;
@@ -1471,6 +1463,7 @@ function removeCounterpartyCard(btnEl) {
     return;
   }
   btnEl.closest('.party-card')?.remove();
+  renumberCounterpartyCards();
 }
 
 function addCounterpartyCard(data = {}) {
@@ -1646,10 +1639,6 @@ function collectCounterpartiesFromDOM() {
   return arr;
 }
 
-/**
- * 合同关联采购立项下拉列表：
- * 严格限制只显示：是否签合同为“是”（p.has_contract === '是'）且当前未被其他合同关联的采购项目
- */
 async function populateProcDropdownInContractForm(selectedId = null, currentContractId = null) {
   const sel = document.getElementById('f_procurement_id');
   if (!sel) return;
@@ -1885,9 +1874,11 @@ function buildProcQueryParams(includeHeaderColFilters = false) {
 }
 
 async function loadProcurements() {
+  const reqId = ++procFetchSeq;
   try {
     const params = buildProcQueryParams(false);
     const res = await apiFetch(`/api/procurements?${params.toString()}`);
+    if (reqId !== procFetchSeq) return;
     const json = await res.json();
     if (!json.success) return;
     procurementsCache = json.data || [];
@@ -2227,11 +2218,21 @@ async function deleteSingleProcFileInDetail(procId, fileId, refreshMode = 'procu
   }
 }
 
+function releasePreviewIframeMemory() {
+  const box = document.getElementById('preview_container');
+  if (!box) return;
+  const iframe = box.querySelector('iframe');
+  if (iframe) {
+    try { iframe.src = 'about:blank'; } catch (e) {}
+  }
+  box.innerHTML = '';
+}
+
 async function openDetailModal(mode, id) {
   const fieldsBox = document.getElementById('detail_fields');
   const toolbar = document.getElementById('attachment_toolbar');
   const preview = document.getElementById('preview_container');
-  preview.innerHTML = '';
+  releasePreviewIframeMemory();
 
   if (mode === 'contract') {
     const res = await apiFetch(`/api/contracts/${id}`);
@@ -2436,7 +2437,7 @@ async function openDetailModal(mode, id) {
 function previewFileInBox(relPath, title) {
   const box = document.getElementById('preview_container');
   if (!box) return;
-  box.innerHTML = '';
+  releasePreviewIframeMemory();
   const url = withTokenUrl(`/uploads/${encodeURI(relPath)}`);
   const dlUrl = withTokenUrl(`/uploads/${encodeURI(relPath)}?download=1&filename=${encodeURIComponent(title)}`);
   const ext = (relPath.split('.').pop() || '').toLowerCase();
@@ -2457,8 +2458,7 @@ function previewFileInBox(relPath, title) {
 
 function closeDetailModal() {
   document.getElementById('detail_modal').classList.add('hidden');
-  const box = document.getElementById('preview_container');
-  if (box) box.innerHTML = '';
+  releasePreviewIframeMemory();
 }
 
 // ==================== 13. Excel 导出动作绑定（直通表头列筛选与列排序） ====================
