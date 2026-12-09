@@ -1,5 +1,4 @@
 const express = require('express');
-const sqlite3 = require('sqlite3').verbose();
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -121,14 +120,6 @@ function calcExclTaxAmount(amount, formattedTax) {
   return 0;
 }
 
-/**
- * 动态计算某条合同的续期显示标签：
- * - 未勾选需续期 -> '无需续期'
- * - 已完成续期 -> '已续期/另签'
- * - 未完成续期：
- *   - 距离到期日 > 30 天 -> '需续期/另签'
- *   - 距离到期日 <= 30 天（含已超期） -> '待续期/另签'
- */
 function getContractRenewalTagLabel(row) {
   if (Number(row.need_renewal || 0) !== 1) return '无需续期';
   if (row.renewal_status === '已续期/另签') return '已续期/另签';
@@ -167,35 +158,154 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage, limits: { fileSize: 100 * 1024 * 1024 } });
 
-// ==================== 2. SQLite 数据库初始化与 Promise 封装 ====================
-const db = new sqlite3.Database(dbPath);
+// ==================== 2. 多引擎自适应 SQLite 驱动封装（兼容 sqlite3 / better-sqlite3 / node:sqlite / sql.js） ====================
+let dbRun;
+let dbGet;
+let dbAll;
+let dbClose;
 
-function dbRun(sql, params = []) {
-  return new Promise((resolve, reject) => {
-    db.run(sql, params, function (err) {
-      if (err) reject(err);
-      else resolve({ lastID: this.lastID, changes: this.changes });
+function initSqliteDriver() {
+  // 优先级 1：尝试加载 sqlite3
+  try {
+    const sqlite3 = require('sqlite3').verbose();
+    const rawDb = new sqlite3.Database(dbPath);
+    dbRun = (sql, params = []) => new Promise((resolve, reject) => {
+      rawDb.run(sql, params, function (err) {
+        if (err) reject(err);
+        else resolve({ lastID: this.lastID, changes: this.changes });
+      });
     });
-  });
+    dbGet = (sql, params = []) => new Promise((resolve, reject) => {
+      rawDb.get(sql, params, (err, row) => {
+        if (err) reject(err);
+        else resolve(row);
+      });
+    });
+    dbAll = (sql, params = []) => new Promise((resolve, reject) => {
+      rawDb.all(sql, params, (err, rows) => {
+        if (err) reject(err);
+        else resolve(rows || []);
+      });
+    });
+    dbClose = () => new Promise((resolve) => rawDb.close(() => resolve()));
+    return;
+  } catch (e1) {}
+
+  // 优先级 2：尝试加载 better-sqlite3
+  try {
+    const BetterSqlite3 = require('better-sqlite3');
+    const rawDb = new BetterSqlite3(dbPath);
+    dbRun = async (sql, params = []) => {
+      if (!params || params.length === 0) {
+        const info = rawDb.prepare(sql).run();
+        return { lastID: Number(info.lastInsertRowid || 0), changes: info.changes || 0 };
+      }
+      const info = rawDb.prepare(sql).run(...params);
+      return { lastID: Number(info.lastInsertRowid || 0), changes: info.changes || 0 };
+    };
+    dbGet = async (sql, params = []) => {
+      return params && params.length > 0
+        ? rawDb.prepare(sql).get(...params)
+        : rawDb.prepare(sql).get();
+    };
+    dbAll = async (sql, params = []) => {
+      const rows = params && params.length > 0
+        ? rawDb.prepare(sql).all(...params)
+        : rawDb.prepare(sql).all();
+      return rows || [];
+    };
+    dbClose = async () => {
+      try { rawDb.close(); } catch (e) {}
+    };
+    return;
+  } catch (e2) {}
+
+  // 优先级 3：尝试加载 Node 内置 node:sqlite
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    const rawDb = new DatabaseSync(dbPath);
+    dbRun = async (sql, params = []) => {
+      if (!params || params.length === 0) {
+        const info = rawDb.prepare(sql).run();
+        return { lastID: Number(info.lastInsertRowid || 0), changes: Number(info.changes || 0) };
+      }
+      const info = rawDb.prepare(sql).run(...params);
+      return { lastID: Number(info.lastInsertRowid || 0), changes: Number(info.changes || 0) };
+    };
+    dbGet = async (sql, params = []) => {
+      return params && params.length > 0
+        ? rawDb.prepare(sql).get(...params)
+        : rawDb.prepare(sql).get();
+    };
+    dbAll = async (sql, params = []) => {
+      const rows = params && params.length > 0
+        ? rawDb.prepare(sql).all(...params)
+        : rawDb.prepare(sql).all();
+      return rows || [];
+    };
+    dbClose = async () => {
+      try { rawDb.close(); } catch (e) {}
+    };
+    return;
+  } catch (e3) {}
+
+  // 优先级 4：尝试加载纯 JS 版 sql.js（如果项目使用 sql.js 免编译方案）
+  try {
+    const initSqlJs = require('sql.js');
+    let sqlJsDb = null;
+    const ensureSqlJs = async () => {
+      if (sqlJsDb) return sqlJsDb;
+      const SQL = await initSqlJs();
+      if (fs.existsSync(dbPath)) {
+        const fileBuf = fs.readFileSync(dbPath);
+        sqlJsDb = new SQL.Database(fileBuf);
+      } else {
+        sqlJsDb = new SQL.Database();
+      }
+      return sqlJsDb;
+    };
+    const persistSqlJs = () => {
+      if (!sqlJsDb) return;
+      const data = sqlJsDb.export();
+      fs.writeFileSync(dbPath, Buffer.from(data));
+    };
+    dbRun = async (sql, params = []) => {
+      const d = await ensureSqlJs();
+      d.run(sql, params);
+      const idRes = d.exec('SELECT last_insert_rowid() AS id');
+      const lastID = idRes?.[0]?.values?.[0]?.[0] || 0;
+      persistSqlJs();
+      return { lastID: Number(lastID), changes: 1 };
+    };
+    dbGet = async (sql, params = []) => {
+      const rows = await dbAll(sql, params);
+      return rows[0] || undefined;
+    };
+    dbAll = async (sql, params = []) => {
+      const d = await ensureSqlJs();
+      const stmt = d.prepare(sql);
+      stmt.bind(params);
+      const rows = [];
+      while (stmt.step()) {
+        rows.push(stmt.getAsObject());
+      }
+      stmt.free();
+      return rows;
+    };
+    dbClose = async () => {
+      if (sqlJsDb) {
+        persistSqlJs();
+        sqlJsDb.close();
+        sqlJsDb = null;
+      }
+    };
+    return;
+  } catch (e4) {
+    throw new Error('未找到可用的 SQLite 驱动！请执行 npm i better-sqlite3 或 npm i sqlite3 或 npm i sql.js');
+  }
 }
 
-function dbGet(sql, params = []) {
-  return new Promise((resolve, reject) => {
-    db.get(sql, params, (err, row) => {
-      if (err) reject(err);
-      else resolve(row);
-    });
-  });
-}
-
-function dbAll(sql, params = []) {
-  return new Promise((resolve, reject) => {
-    db.all(sql, params, (err, rows) => {
-      if (err) reject(err);
-      else resolve(rows || []);
-    });
-  });
-}
+initSqliteDriver();
 
 const DEFAULT_CONTRACT_RULE = {
   prefix: 'HT-ABC-',
@@ -746,7 +856,6 @@ app.post('/api/settings/presets', async (req, res) => {
   res.json({ success: true, presets: merged });
 });
 
-// 新增：读取与保存【合同台账】与【采购立项台账】默认筛选视图配置
 app.get('/api/settings/default-filters', async (req, res) => {
   try {
     const cRaw = await getSetting('default_contract_filter', 'null');
@@ -2113,7 +2222,9 @@ async function shutdown() {
     await new Promise((r) => serverInstance.close(r));
     serverInstance = null;
   }
-  await new Promise((r) => db.close(() => r()));
+  if (dbClose) {
+    await dbClose();
+  }
 }
 
 if (require.main === module) {
