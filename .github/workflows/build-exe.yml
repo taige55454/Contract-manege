@@ -45,7 +45,7 @@ jobs:
             throw "依赖安装失败，请检查网络状态"
           }
 
-      - name: 4. 使用 Electron 内核执行全量 18 项回归冒烟测试
+      - name: 4. 使用 Electron 内核执行全量 27 项回归冒烟测试
         env:
           ELECTRON_RUN_AS_NODE: 1
         run: npm test
