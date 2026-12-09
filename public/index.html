@@ -7,116 +7,82 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <!-- 局域网访问口令验证遮罩层 -->
-  <div id="lan_auth_overlay" class="modal hidden" style="z-index: 9999; background: rgba(15, 23, 42, 0.88);">
-    <div class="modal-content modal-sm" style="max-width: 420px;">
-      <div class="modal-header">
-        <h3>🔒 内网协同访问验证</h3>
-      </div>
-      <form onsubmit="submitLanAuthForm(event)" style="padding: 18px 20px;">
-        <p style="font-size:13px; color:#4b5563; margin-bottom:12px;">
-          请输入主机设定的<strong>内网访问口令</strong>：
-        </p>
-        <div class="form-group">
-          <label>访问口令 *</label>
-          <input type="password" id="lan_auth_passcode_input" required autocomplete="off" />
-        </div>
-        <div id="lan_auth_error" style="color:#dc2626; font-size:12px; margin-top:6px;" class="hidden"></div>
-        <div class="modal-footer" style="margin-top:16px; padding:0; border:none;">
-          <button type="submit" class="btn btn-primary" style="width:100%;">🔓 验证并进入系统</button>
-        </div>
+  <!-- 局域网协同访问口令验证全屏遮罩（仅非本机且启用口令时弹出） -->
+  <div id="lan_auth_overlay" class="lan-auth-overlay hidden">
+    <div class="lan-auth-card">
+      <div class="lan-auth-icon">🔒</div>
+      <h2>局域网协同访问验证</h2>
+      <p>当前连接为主机共享的内网协同台账，请输入主机设置的访问口令：</p>
+      <form onsubmit="submitLanAuthForm(event)">
+        <input type="password" id="lan_auth_passcode_input" placeholder="请输入内网访问口令" autocomplete="off" required />
+        <div id="lan_auth_error" class="lan-auth-error hidden"></div>
+        <button type="submit" class="btn btn-primary" style="width:100%;padding:10px;font-size:15px;">🔓 验证并进入系统</button>
       </form>
     </div>
   </div>
 
-  <!-- 类 Excel 表头点击弹出筛选菜单 -->
-  <div id="excel_col_filter_popover" class="col-filter-popover hidden" onclick="event.stopPropagation()"></div>
-
-  <!-- 顶部导航与双模块切换栏 -->
-  <header class="app-header">
-    <div class="header-left-group">
-      <div class="brand">
-        <span class="brand-icon">📑</span>
-        <div>
-          <h1>企业合同与采购立项台账系统</h1>
-        </div>
-      </div>
-
+  <!-- 顶部主导航栏 -->
+  <header class="top-bar">
+    <div class="top-bar-left">
+      <h1>📑 企业合同与采购项目台账系统</h1>
       <div class="module-tabs">
-        <button id="tab_btn_contract" class="module-tab active" onclick="switchModuleTab('contract')">
-          📄 合同管理台账
-        </button>
-        <button id="tab_btn_procurement" class="module-tab" onclick="switchModuleTab('procurement')">
-          🛒 采购项目台账
-        </button>
+        <button id="tab_btn_contract" class="tab-btn active" onclick="switchModuleTab('contract')">📄 合同管理台账</button>
+        <button id="tab_btn_procurement" class="tab-btn" onclick="switchModuleTab('procurement')">🛒 采购项目立项台账</button>
       </div>
     </div>
 
-    <div class="header-actions">
-      <div id="host_lan_bar" class="default-entity-bar lan-security-bar hidden">
-        <span class="entity-label">🔐 内网协同：</span>
-        <strong id="display_lan_status">保护中</strong>
-        <button class="btn-link" onclick="openLanSecurityModal()">设置</button>
+    <div class="top-actions">
+      <!-- 主机专属：内网协同安全设置栏 -->
+      <div id="host_lan_bar" class="default-entity-bar hidden" style="background:rgba(16,185,129,0.22);border-color:rgba(16,185,129,0.45);">
+        <span>🌐 内网协同：<strong id="display_lan_status">口令保护中</strong></span>
+        <button class="btn-entity-edit" onclick="openLanSecurityModal()">⚙️ 协同设置</button>
       </div>
 
-      <button id="btn_lan_logout" class="btn btn-outline btn-sm hidden" onclick="logoutLanSession()">🔒 退出会话</button>
-
-      <div class="default-entity-bar preset-bar">
-        <span class="entity-label">🎛️ 下拉选项：</span>
-        <button class="btn-link" onclick="openPresetsModal()">自定义预设</button>
+      <!-- 通用：自定义下拉预设管理入口 -->
+      <div class="default-entity-bar" style="background:rgba(245,158,11,0.22);border-color:rgba(245,158,11,0.45);">
+        <span>🎛️ 选项预设</span>
+        <button class="btn-entity-edit" onclick="openPresetsModal()">⚙️ 自定义下拉项</button>
       </div>
 
-      <!-- 合同模块专属操作组 -->
-      <div id="header_group_contract" class="header-module-group">
-        <div class="default-entity-bar rule-bar">
-          <span class="entity-label">🔢 合同编号：</span>
-          <strong id="display_no_rule">加载中...</strong>
-          <button class="btn-link" onclick="openNoRuleModal()">规则</button>
+      <!-- 内网客户端：退出登录按钮 -->
+      <button id="btn_lan_logout" class="btn btn-outline btn-sm hidden" onclick="logoutLanSession()">🔒 退出协同</button>
+
+      <!-- 合同模块专属顶部操作组 -->
+      <div id="header_group_contract" class="module-header-group">
+        <div class="default-entity-bar">
+          <span>🏢 默认我方主体：<strong id="display_default_entity">ABC公司</strong></span>
+          <button class="btn-entity-edit" onclick="openOurEntityModal()">⚙️ 修改</button>
         </div>
         <div class="default-entity-bar">
-          <span class="entity-label">🏢 默认我方：</span>
-          <strong id="display_default_entity">加载中...</strong>
-          <button class="btn-link" onclick="openOurEntityModal()">修改</button>
+          <span>🔢 合同编号规则：<strong id="display_no_rule">加载中...</strong></span>
+          <button class="btn-entity-edit" onclick="openNoRuleModal()">⚙️ 设置</button>
         </div>
         <button class="btn btn-primary" onclick="openFormModal()">+ 新增合同</button>
-        <div class="dropdown">
-          <button class="btn btn-success">导出合同 Excel ▾</button>
-          <div class="dropdown-content">
-            <a href="javascript:void(0)" onclick="exportExcel('filtered')">📊 导出当前筛选合同</a>
-            <a href="javascript:void(0)" onclick="exportExcel('all')">📁 导出全部合同台账</a>
-          </div>
-        </div>
+        <button class="btn btn-success" onclick="exportExcel('filtered')">📊 导出当前筛选 Excel</button>
+        <button class="btn btn-export-all" onclick="exportExcel('all')">📥 导出全部合同 Excel</button>
+        <button class="btn btn-combined-export" onclick="exportCombinedWorkbook()">📚 导出双台账合并总表</button>
       </div>
 
-      <!-- 采购模块专属操作组 -->
-      <div id="header_group_procurement" class="header-module-group hidden">
-        <div class="default-entity-bar proc-rule-bar">
-          <span class="entity-label">🔢 立项编号：</span>
-          <strong id="display_proc_no_rule">LX...</strong>
-          <button class="btn-link" onclick="openProcNoRuleModal()">规则</button>
+      <!-- 采购模块专属顶部操作组 -->
+      <div id="header_group_procurement" class="module-header-group hidden">
+        <div class="default-entity-bar">
+          <span>🔢 立项编号规则：<strong id="display_proc_no_rule">加载中...</strong></span>
+          <button class="btn-entity-edit" onclick="openProcNoRuleModal()">⚙️ 设置</button>
         </div>
         <button class="btn btn-primary" onclick="openProcurementFormModal()">+ 新增采购立项</button>
-        <div class="dropdown">
-          <button class="btn btn-success">导出采购 Excel ▾</button>
-          <div class="dropdown-content">
-            <a href="javascript:void(0)" onclick="exportProcurementExcel('filtered')">📊 导出当前筛选立项</a>
-            <a href="javascript:void(0)" onclick="exportProcurementExcel('all')">📁 导出全部采购台账</a>
-          </div>
-        </div>
+        <button class="btn btn-success" onclick="exportProcurementExcel('filtered')">📊 导出当前筛选 Excel</button>
+        <button class="btn btn-export-all" onclick="exportProcurementExcel('all')">📥 导出全部采购 Excel</button>
+        <button class="btn btn-combined-export" onclick="exportCombinedWorkbook()">📚 导出双台账合并总表</button>
       </div>
-
-      <button class="btn btn-combined-export" onclick="exportCombinedWorkbook()">
-        📦 导出双台账总表
-      </button>
     </div>
   </header>
 
   <!-- ==================== 视图一：合同管理台账 ==================== -->
   <div id="view_contract">
-    <section class="filter-bar">
+    <section class="filter-card">
       <div class="filter-row">
-        <input type="text" id="filter_no" placeholder="搜编号 / 名称 / 摘要 / 备注" onkeydown="if(event.key==='Enter') loadContracts()" />
-        <input type="text" id="filter_counterparty" placeholder="搜对方单位 / 账户 / 开户行" onkeydown="if(event.key==='Enter') loadContracts()" />
+        <input type="text" id="filter_no" placeholder="🔍 合同编号 / 名称 / 序号..." oninput="loadContracts()" />
+        <input type="text" id="filter_counterparty" placeholder="🏢 对方单位 / 摘要 / 联系人 / 开户行..." oninput="loadContracts()" />
         <select id="filter_year" onchange="loadContracts()">
           <option value="">全部年份</option>
         </select>
@@ -126,67 +92,78 @@
         <select id="filter_status" onchange="loadContracts()">
           <option value="">全部状态</option>
         </select>
+
         <div class="date-range-group">
-          <select id="filter_date_field" class="date-field-select" onchange="loadContracts()">
+          <select id="filter_date_field" onchange="loadContracts()">
             <option value="sign_date">签订日期</option>
-            <option value="start_date">开始履约日</option>
-            <option value="expiry_date">合同到期日</option>
+            <option value="start_date">履约开始</option>
+            <option value="expiry_date">到期日期</option>
           </select>
-          <input type="text" id="filter_date_from" placeholder="起始日期" onblur="normalizeDateInputElem(this)" />
+          <div class="date-input-wrap" style="width:128px;">
+            <input type="text" id="filter_date_from" class="smart-date-text" placeholder="起始日期" onblur="normalizeDateInputElem(this);loadContracts()" />
+            <label class="date-picker-trigger" title="点击弹出日历选择">📅<input type="date" class="native-date-overlay" onchange="if(this.value){document.getElementById('filter_date_from').value=this.value;loadContracts();}" /></label>
+          </div>
           <span>至</span>
-          <input type="text" id="filter_date_to" placeholder="截止日期" onblur="normalizeDateInputElem(this)" />
+          <div class="date-input-wrap" style="width:128px;">
+            <input type="text" id="filter_date_to" class="smart-date-text" placeholder="截止日期" onblur="normalizeDateInputElem(this);loadContracts()" />
+            <label class="date-picker-trigger" title="点击弹出日历选择">📅<input type="date" class="native-date-overlay" onchange="if(this.value){document.getElementById('filter_date_to').value=this.value;loadContracts();}" /></label>
+          </div>
         </div>
-        <div class="sort-group">
-          <select id="sort_by" onchange="loadContracts()">
-            <option value="seq_no">按年份序号排序</option>
-            <option value="contract_no">按合同编号排序</option>
-            <option value="sign_date">按签订日期排序</option>
-            <option value="expiry_date">按到期日期排序</option>
-          </select>
-          <select id="sort_order" onchange="loadContracts()">
-            <option value="asc">正序</option>
-            <option value="desc">倒序</option>
-          </select>
-        </div>
-        <button class="btn btn-secondary" onclick="loadContracts()">🔍 查询</button>
+
+        <select id="sort_by" onchange="loadContracts()">
+          <option value="seq_no">按年份序号排序</option>
+          <option value="sign_date">按签订日期排序</option>
+          <option value="expiry_date">按到期日期排序</option>
+          <option value="contract_no">按合同编号排序</option>
+          <option value="amount">按含税金额排序</option>
+        </select>
+        <select id="sort_order" onchange="loadContracts()">
+          <option value="asc">升序 ↑</option>
+          <option value="desc">降序 ↓</option>
+        </select>
         <button class="btn btn-outline" onclick="resetFilters()">重置</button>
+        <button class="btn btn-default-filter btn-sm" onclick="saveCurrentAsDefaultFilter('contract')" title="将当前页面上的所有筛选条件（含表头列筛选）保存为打开软件时的默认视图">📌 设为默认视图</button>
+        <button id="btn_clear_contract_default" class="btn btn-outline btn-sm hidden" onclick="clearSavedDefaultFilter('contract')" title="清除已保存的默认筛选视图">🧹 清除默认</button>
       </div>
     </section>
 
-    <main class="table-container">
+    <main class="table-wrapper">
       <table class="ledger-table">
         <thead>
           <tr>
-            <th style="width:70px;" class="th-filterable" data-col="seq_no" onclick="openHeaderFilterMenu(event, 'contract', 'seq_no', '序号')">序号 <span class="th-filter-icon">▾</span></th>
-            <th style="width:112px;" class="th-filterable" data-col="contract_no" onclick="openHeaderFilterMenu(event, 'contract', 'contract_no', '合同编号')">合同编号 <span class="th-filter-icon">▾</span></th>
-            <th style="width:115px;" class="th-filterable" data-col="contract_name" onclick="openHeaderFilterMenu(event, 'contract', 'contract_name', '合同名称')">合同名称 <span class="th-filter-icon">▾</span></th>
-            <th style="width:56px;" class="th-filterable" data-col="contract_type" onclick="openHeaderFilterMenu(event, 'contract', 'contract_type', '合同类型')">类型 <span class="th-filter-icon">▾</span></th>
-            <th style="width:92px;" class="th-filterable" data-col="our_entity" onclick="openHeaderFilterMenu(event, 'contract', 'our_entity', '我方签约主体')">我方签约主体 <span class="th-filter-icon">▾</span></th>
-            <th style="width:82px;" class="th-filterable" data-col="sign_date" onclick="openHeaderFilterMenu(event, 'contract', 'sign_date', '签订日期')">签订日期 <span class="th-filter-icon">▾</span></th>
-            <th style="width:82px;" class="th-filterable" data-col="start_date" onclick="openHeaderFilterMenu(event, 'contract', 'start_date', '开始履约日')">开始履约日 <span class="th-filter-icon">▾</span></th>
-            <th style="width:115px;" class="th-filterable" data-col="expiry_date" onclick="openHeaderFilterMenu(event, 'contract', 'expiry_date', '合同到期日 / 续期')">合同到期日 <span class="th-filter-icon">▾</span></th>
-            <th style="width:66px;" class="th-filterable" data-col="status" onclick="openHeaderFilterMenu(event, 'contract', 'status', '合同状态')">状态 <span class="th-filter-icon">▾</span></th>
-            <th style="width:200px;" class="th-filterable" data-col="summary" onclick="openHeaderFilterMenu(event, 'contract', 'summary', '履约摘要')">履约摘要 <span class="th-filter-icon">▾</span></th>
-            <th style="width:110px;" class="th-filterable" data-col="company_name" onclick="openHeaderFilterMenu(event, 'contract', 'company_name', '对方单位名称')">对方单位名称 <span class="th-filter-icon">▾</span></th>
-            <th style="width:110px;">统一信用代码</th>
-            <th style="width:62px;" class="th-filterable" data-col="contact_person" onclick="openHeaderFilterMenu(event, 'contract', 'contact_person', '联系人')">联系人 <span class="th-filter-icon">▾</span></th>
-            <th style="width:90px;">联系电话</th>
-            <th style="width:105px;">收款账户名称</th>
-            <th style="width:115px;">收款银行账号</th>
-            <th style="width:105px;" class="th-filterable" data-col="bank_name" onclick="openHeaderFilterMenu(event, 'contract', 'bank_name', '开户银行')">开户银行 <span class="th-filter-icon">▾</span></th>
-            <th style="width:92px;">开户行号</th>
-            <th style="width:86px;">含税金额</th>
-            <th style="width:86px;">不含税价</th>
-            <th style="width:64px;" class="th-filterable" data-col="tax_rate" onclick="openHeaderFilterMenu(event, 'contract', 'tax_rate', '税率')">税率 <span class="th-filter-icon">▾</span></th>
-            <th style="width:88px;" class="th-filterable" data-col="invoice_type" onclick="openHeaderFilterMenu(event, 'contract', 'invoice_type', '发票类型')">发票类型 <span class="th-filter-icon">▾</span></th>
-            <th style="width:48px;" class="th-filterable" data-col="currency" onclick="openHeaderFilterMenu(event, 'contract', 'currency', '币种')">币种 <span class="th-filter-icon">▾</span></th>
-            <th style="width:115px;" class="th-filterable" data-col="perf_bond_status" onclick="openHeaderFilterMenu(event, 'contract', 'perf_bond_status', '履约保证金')">履约保证金 <span class="th-filter-icon">▾</span></th>
-            <th style="width:115px;" class="th-filterable" data-col="warranty_bond_status" onclick="openHeaderFilterMenu(event, 'contract', 'warranty_bond_status', '质保金')">质保金 <span class="th-filter-icon">▾</span></th>
-            <th style="width:150px;" class="th-filterable" data-col="remark" onclick="openHeaderFilterMenu(event, 'contract', 'remark', '备注')">备注 <span class="th-filter-icon">▾</span></th>
-            <th style="width:85px; background:#eff6ff;">① 合同扫描件</th>
-            <th style="width:105px; background:#fdf4ff;">② 关联采购</th>
-            <th style="width:88px; background:#f0fdf4;">③ 其他资料</th>
-            <th style="width:102px;">操作</th>
+            <th rowspan="2" class="th-filterable" data-col="seq_no" onclick="openHeaderFilterMenu(event, 'contract', 'seq_no', '序号')" title="点击筛选此列（点击下方序号徽章可直接插队调序）">序号</th>
+            <th rowspan="2" class="th-filterable" data-col="contract_no" onclick="openHeaderFilterMenu(event, 'contract', 'contract_no', '合同编号')">合同编号</th>
+            <th rowspan="2" class="th-filterable" data-col="contract_name" onclick="openHeaderFilterMenu(event, 'contract', 'contract_name', '合同名称')">合同名称</th>
+            <th rowspan="2" class="th-filterable" data-col="contract_type" onclick="openHeaderFilterMenu(event, 'contract', 'contract_type', '合同类型')">合同类型</th>
+            <th rowspan="2" class="th-filterable" data-col="our_entity" onclick="openHeaderFilterMenu(event, 'contract', 'our_entity', '我方主体')">我方主体</th>
+            <th rowspan="2" class="th-filterable" data-col="sign_date" onclick="openHeaderFilterMenu(event, 'contract', 'sign_date', '签订日期')">签订日期</th>
+            <th rowspan="2" class="th-filterable" data-col="start_date" onclick="openHeaderFilterMenu(event, 'contract', 'start_date', '履约开始')">履约开始</th>
+            <th rowspan="2" class="th-filterable" data-col="expiry_date" onclick="openHeaderFilterMenu(event, 'contract', 'expiry_date', '到期日期')">到期日期</th>
+            <th rowspan="2" class="th-filterable" data-col="status" onclick="openHeaderFilterMenu(event, 'contract', 'status', '状态')">状态</th>
+            <th colspan="17">对方单位及款项明细（可对应多个对方单位，每行独立展示）</th>
+            <th rowspan="2">主合同扫描件</th>
+            <th rowspan="2">关联采购立项</th>
+            <th rowspan="2">其他相关资料</th>
+            <th rowspan="2">操作</th>
+          </tr>
+          <tr class="sub-header">
+            <th class="th-filterable" data-col="summary" onclick="openHeaderFilterMenu(event, 'contract', 'summary', '履约摘要')">履约摘要</th>
+            <th class="th-filterable" data-col="company_name" onclick="openHeaderFilterMenu(event, 'contract', 'company_name', '对方单位名称')">对方单位名称</th>
+            <th class="th-filterable" data-col="credit_code" onclick="openHeaderFilterMenu(event, 'contract', 'credit_code', '信用代码')">统一社会信用代码</th>
+            <th class="th-filterable" data-col="contact_person" onclick="openHeaderFilterMenu(event, 'contract', 'contact_person', '联系人')">联系人</th>
+            <th class="th-filterable" data-col="contact_phone" onclick="openHeaderFilterMenu(event, 'contract', 'contact_phone', '联系电话')">联系电话</th>
+            <th class="th-filterable" data-col="bank_account_name" onclick="openHeaderFilterMenu(event, 'contract', 'bank_account_name', '收款账户名称')">收款账户名称</th>
+            <th class="th-filterable" data-col="bank_account_no" onclick="openHeaderFilterMenu(event, 'contract', 'bank_account_no', '收款银行账号')">收款银行账号</th>
+            <th class="th-filterable" data-col="bank_name" onclick="openHeaderFilterMenu(event, 'contract', 'bank_name', '开户银行')">开户银行</th>
+            <th class="th-filterable" data-col="bank_code" onclick="openHeaderFilterMenu(event, 'contract', 'bank_code', '开户行号')">开户行号</th>
+            <th>含税金额</th>
+            <th>不含税价</th>
+            <th class="th-filterable" data-col="tax_rate" onclick="openHeaderFilterMenu(event, 'contract', 'tax_rate', '税率')">税率</th>
+            <th class="th-filterable" data-col="invoice_type" onclick="openHeaderFilterMenu(event, 'contract', 'invoice_type', '发票类型')">发票类型</th>
+            <th class="th-filterable" data-col="currency" onclick="openHeaderFilterMenu(event, 'contract', 'currency', '币种')">币种</th>
+            <th class="th-filterable" data-col="perf_bond_status" onclick="openHeaderFilterMenu(event, 'contract', 'perf_bond_status', '履约保证金')">履约保证金</th>
+            <th class="th-filterable" data-col="warranty_bond_status" onclick="openHeaderFilterMenu(event, 'contract', 'warranty_bond_status', '质保金')">质保金</th>
+            <th class="th-filterable" data-col="remark" onclick="openHeaderFilterMenu(event, 'contract', 'remark', '备注')">备注</th>
           </tr>
         </thead>
         <tbody id="contract_tbody"></tbody>
@@ -194,11 +171,11 @@
     </main>
   </div>
 
-  <!-- ==================== 视图二：采购项目台账 ==================== -->
+  <!-- ==================== 视图二：采购项目立项台账 ==================== -->
   <div id="view_procurement" class="hidden">
-    <section class="filter-bar">
+    <section class="filter-card">
       <div class="filter-row">
-        <input type="text" id="proc_filter_kw" placeholder="搜编号 / 项目名称 / 供应商 / 合同号 / 备注" style="width:260px;" onkeydown="if(event.key==='Enter') loadProcurements()" />
+        <input type="text" id="proc_filter_kw" style="width:260px;" placeholder="🔍 立项编号 / 项目名称 / 供应商 / 预算科目..." oninput="loadProcurements()" />
         <select id="proc_filter_year" onchange="loadProcurements()">
           <option value="">全部年份</option>
         </select>
@@ -210,41 +187,42 @@
         </select>
         <select id="proc_filter_has_contract" onchange="loadProcurements()">
           <option value="">是否签合同(全部)</option>
-          <option value="是">是</option>
-          <option value="否">否</option>
+          <option value="是">是 (签合同)</option>
+          <option value="否">否 (无合同)</option>
         </select>
         <select id="proc_sort_order" onchange="loadProcurements()">
-          <option value="asc">正序</option>
-          <option value="desc">倒序</option>
+          <option value="asc">按年份序号升序 ↑</option>
+          <option value="desc">按年份序号降序 ↓</option>
         </select>
-        <button class="btn btn-secondary" onclick="loadProcurements()">🔍 查询</button>
         <button class="btn btn-outline" onclick="resetProcurementFilters()">重置</button>
+        <button class="btn btn-default-filter btn-sm" onclick="saveCurrentAsDefaultFilter('procurement')" title="将当前页面上的所有筛选条件（含表头列筛选）保存为采购台账默认视图">📌 设为默认视图</button>
+        <button id="btn_clear_proc_default" class="btn btn-outline btn-sm hidden" onclick="clearSavedDefaultFilter('procurement')" title="清除已保存的采购默认筛选视图">🧹 清除默认</button>
       </div>
     </section>
 
-    <main class="table-container">
-      <table class="ledger-table">
+    <main class="table-wrapper">
+      <table class="ledger-table procurement-table">
         <thead>
           <tr>
-            <th style="width:70px;" class="th-filterable" data-pcol="seq_no" onclick="openHeaderFilterMenu(event, 'procurement', 'seq_no', '序号')">序号 <span class="th-filter-icon">▾</span></th>
-            <th style="width:100px;" class="th-filterable" data-pcol="procurement_no" onclick="openHeaderFilterMenu(event, 'procurement', 'procurement_no', '项目立项编号')">项目立项编号 <span class="th-filter-icon">▾</span></th>
-            <th style="width:125px;" class="th-filterable" data-pcol="project_name" onclick="openHeaderFilterMenu(event, 'procurement', 'project_name', '项目名称')">项目名称 <span class="th-filter-icon">▾</span></th>
-            <th style="width:86px;" class="th-filterable" data-pcol="project_type" onclick="openHeaderFilterMenu(event, 'procurement', 'project_type', '立项类型')">立项类型 <span class="th-filter-icon">▾</span></th>
-            <th style="width:96px;" class="th-filterable" data-pcol="cost_department" onclick="openHeaderFilterMenu(event, 'procurement', 'cost_department', '费用承担部门')">费用承担部门 <span class="th-filter-icon">▾</span></th>
-            <th style="width:88px;">预算金额</th>
-            <th style="width:98px;" class="th-filterable" data-pcol="budget_subject" onclick="openHeaderFilterMenu(event, 'procurement', 'budget_subject', '预算科目名称')">预算科目名称 <span class="th-filter-icon">▾</span></th>
-            <th style="width:92px;" class="th-filterable" data-pcol="procurement_type" onclick="openHeaderFilterMenu(event, 'procurement', 'procurement_type', '采购类型')">采购类型 <span class="th-filter-icon">▾</span></th>
-            <th style="width:92px;" class="th-filterable" data-pcol="procurement_method" onclick="openHeaderFilterMenu(event, 'procurement', 'procurement_method', '采购方式')">采购方式 <span class="th-filter-icon">▾</span></th>
-            <th style="width:84px;" class="th-filterable" data-pcol="approval_date" onclick="openHeaderFilterMenu(event, 'procurement', 'approval_date', '立项时间')">立项时间 <span class="th-filter-icon">▾</span></th>
-            <th style="width:84px;" class="th-filterable" data-pcol="decision_date" onclick="openHeaderFilterMenu(event, 'procurement', 'decision_date', '决策时间')">决策时间 <span class="th-filter-icon">▾</span></th>
-            <th style="width:84px;" class="th-filterable" data-pcol="completion_date" onclick="openHeaderFilterMenu(event, 'procurement', 'completion_date', '采购完成时间')">采购完成时间 <span class="th-filter-icon">▾</span></th>
-            <th style="width:112px;" class="th-filterable" data-pcol="supplier_name" onclick="openHeaderFilterMenu(event, 'procurement', 'supplier_name', '成交供应商全称')">成交供应商全称 <span class="th-filter-icon">▾</span></th>
-            <th style="width:88px;">成交金额</th>
-            <th style="width:72px;" class="th-filterable" data-pcol="has_contract" onclick="openHeaderFilterMenu(event, 'procurement', 'has_contract', '是否签合同')">是否签合同 <span class="th-filter-icon">▾</span></th>
-            <th style="width:115px; background:#eff6ff;">关联合同编号</th>
-            <th style="width:145px;" class="th-filterable" data-pcol="remark" onclick="openHeaderFilterMenu(event, 'procurement', 'remark', '备注')">备注 <span class="th-filter-icon">▾</span></th>
-            <th style="width:98px; background:#fdf4ff;">立项相关资料</th>
-            <th style="width:105px;">操作</th>
+            <th class="th-filterable" data-pcol="seq_no" onclick="openHeaderFilterMenu(event, 'procurement', 'seq_no', '序号')" title="点击筛选此列（点击下方序号徽章可直接插队调序）">序号</th>
+            <th class="th-filterable" data-pcol="procurement_no" onclick="openHeaderFilterMenu(event, 'procurement', 'procurement_no', '采购立项编号')">采购立项编号</th>
+            <th class="th-filterable" data-pcol="project_name" onclick="openHeaderFilterMenu(event, 'procurement', 'project_name', '采购项目名称')">采购项目名称</th>
+            <th class="th-filterable" data-pcol="project_type" onclick="openHeaderFilterMenu(event, 'procurement', 'project_type', '立项类型')">立项类型</th>
+            <th class="th-filterable" data-pcol="cost_department" onclick="openHeaderFilterMenu(event, 'procurement', 'cost_department', '费用承担部门')">费用承担部门</th>
+            <th>预算金额</th>
+            <th class="th-filterable" data-pcol="budget_subject" onclick="openHeaderFilterMenu(event, 'procurement', 'budget_subject', '预算科目')">预算科目</th>
+            <th class="th-filterable" data-pcol="procurement_type" onclick="openHeaderFilterMenu(event, 'procurement', 'procurement_type', '采购类型')">采购类型</th>
+            <th class="th-filterable" data-pcol="procurement_method" onclick="openHeaderFilterMenu(event, 'procurement', 'procurement_method', '采购方式')">采购方式</th>
+            <th class="th-filterable" data-pcol="approval_date" onclick="openHeaderFilterMenu(event, 'procurement', 'approval_date', '立项批复日期')">立项批复日期</th>
+            <th class="th-filterable" data-pcol="decision_date" onclick="openHeaderFilterMenu(event, 'procurement', 'decision_date', '采购决策日期')">采购决策日期</th>
+            <th class="th-filterable" data-pcol="completion_date" onclick="openHeaderFilterMenu(event, 'procurement', 'completion_date', '采购完成日期')">采购完成日期</th>
+            <th class="th-filterable" data-pcol="supplier_name" onclick="openHeaderFilterMenu(event, 'procurement', 'supplier_name', '成交供应商')">成交供应商</th>
+            <th>成交金额</th>
+            <th class="th-filterable" data-pcol="has_contract" onclick="openHeaderFilterMenu(event, 'procurement', 'has_contract', '是否签合同')">是否签合同</th>
+            <th class="th-filterable" data-pcol="contract_no_manual" onclick="openHeaderFilterMenu(event, 'procurement', 'contract_no_manual', '对应合同编号')">对应合同编号</th>
+            <th class="th-filterable" data-pcol="remark" onclick="openHeaderFilterMenu(event, 'procurement', 'remark', '备注')">备注</th>
+            <th>立项相关资料</th>
+            <th>操作</th>
           </tr>
         </thead>
         <tbody id="procurement_tbody"></tbody>
@@ -252,236 +230,238 @@
     </main>
   </div>
 
-  <!-- ==================== 弹窗1：内网协同口令与链接管理弹窗 ==================== -->
+  <!-- 类 Excel 表头列筛选弹出菜单挂载容器 -->
+  <div id="excel_col_filter_popover" class="col-filter-popover hidden" onclick="event.stopPropagation()"></div>
+
+  <!-- ==================== 弹窗 1：内网协同安全设置 ==================== -->
   <div id="lan_security_modal" class="modal hidden">
-    <div class="modal-content modal-sm" style="max-width: 500px;">
+    <div class="modal-content modal-md">
       <div class="modal-header">
-        <h3>🔐 局域网多机协同设置</h3>
+        <h2>🌐 局域网多人协同与安全口令设置</h2>
         <button class="close-btn" onclick="closeLanSecurityModal()">&times;</button>
       </div>
-      <form onsubmit="saveLanSecurityForm(event)" style="padding: 16px 20px;">
+      <form onsubmit="saveLanSecurityForm(event)" style="padding: 18px 20px;">
         <div class="form-group" style="margin-bottom:12px;">
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;">
-            <input type="checkbox" id="lan_enabled_checkbox" style="width:auto;" />
-            允许局域网其他设备访问本系统
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:14px;color:#0f172a;">
+            <input type="checkbox" id="lan_enabled_checkbox" style="width:16px;height:16px;" checked />
+            允许同一局域网（内网）的其他电脑访问本台账系统
           </label>
         </div>
         <div class="form-group" style="margin-bottom:12px;">
-          <label>内网访问验证口令</label>
-          <input type="text" id="lan_passcode_input" />
+          <label>🔑 内网协同访问口令（留空则内网免密直接访问；本机永远免密）</label>
+          <input type="text" id="lan_passcode_input" placeholder="例如：888888" />
         </div>
-        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:10px 12px; margin-bottom:14px;">
-          <div style="font-size:12px; color:#475569; margin-bottom:6px; font-weight:600;">📡 内网访问地址：</div>
-          <div id="lan_urls_box" style="font-family:monospace; font-size:13px; color:#1d4ed8; line-height:1.6;"></div>
-          <button type="button" class="btn btn-outline btn-sm" style="margin-top:8px;" onclick="copyLanInviteText()">📋 复制内网网址与口令</button>
+        <div class="rule-preview-banner" style="background:#eff6ff;border-color:#bfdbfe;color:#1e3a8a;">
+          <div style="font-weight:600;margin-bottom:6px;">📡 本机内网协同访问地址（发给同事在浏览器打开）：</div>
+          <div id="lan_urls_box" style="font-family:Consolas,monospace;font-size:13px;line-height:1.7;"></div>
+          <button type="button" class="btn btn-outline btn-sm" style="margin-top:8px;" onclick="copyLanInviteText()">📋 一键复制协同地址与口令</button>
         </div>
-        <div class="modal-footer" style="padding:0; border:none;">
+        <div class="modal-footer">
           <button type="button" class="btn btn-outline" onclick="closeLanSecurityModal()">取消</button>
+          <button type="submit" class="btn btn-primary">💾 保存安全设置</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 弹窗 2：全局自定义下拉选项预设 ==================== -->
+  <div id="presets_modal" class="modal hidden">
+    <div class="modal-content" style="max-width:780px;">
+      <div class="modal-header">
+        <h2>🎛️ 自定义下拉选项预设管理（用顿号、逗号或换行分隔）</h2>
+        <button class="close-btn" onclick="closePresetsModal()">&times;</button>
+      </div>
+      <form onsubmit="savePresetsForm(event)" style="padding: 16px 20px; overflow-y: auto;">
+        <div class="form-grid-4">
+          <div class="form-group span-2">
+            <label>📄 合同类型选项</label>
+            <textarea id="preset_contract_types" rows="2"></textarea>
+          </div>
+          <div class="form-group span-2">
+            <label>🚦 合同状态选项（支持自动识别含“生效/履行”与“到期/超期”的状态词）</label>
+            <textarea id="preset_contract_statuses" rows="2"></textarea>
+          </div>
+          <div class="form-group span-2">
+            <label>🧾 发票类型选项</label>
+            <textarea id="preset_invoice_types" rows="2"></textarea>
+          </div>
+          <div class="form-group span-2">
+            <label>🛒 采购立项类型选项</label>
+            <textarea id="preset_project_types" rows="2"></textarea>
+          </div>
+          <div class="form-group span-4">
+            <label>🏢 费用承担部门选项</label>
+            <textarea id="preset_cost_departments" rows="2"></textarea>
+          </div>
+          <div class="form-group span-2">
+            <label>📦 采购类型选项</label>
+            <textarea id="preset_procurement_types" rows="2"></textarea>
+          </div>
+          <div class="form-group span-2">
+            <label>🤝 采购方式选项</label>
+            <textarea id="preset_procurement_methods" rows="2"></textarea>
+          </div>
+          <div class="form-group span-4">
+            <label>💰 预算科目选项</label>
+            <textarea id="preset_budget_subjects" rows="2"></textarea>
+          </div>
+        </div>
+        <div class="modal-footer" style="justify-content:space-between;">
+          <button type="button" class="btn btn-outline" onclick="restoreDefaultPresets()">🔄 恢复系统默认选项</button>
+          <div style="display:flex;gap:10px;">
+            <button type="button" class="btn btn-outline" onclick="closePresetsModal()">取消</button>
+            <button type="submit" class="btn btn-primary">💾 保存全部下拉选项</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 弹窗 3：默认我方主体设置 ==================== -->
+  <div id="our_entity_modal" class="modal hidden">
+    <div class="modal-content modal-sm">
+      <div class="modal-header">
+        <h2>🏢 设置默认我方签约主体</h2>
+        <button class="close-btn" onclick="closeOurEntityModal()">&times;</button>
+      </div>
+      <form onsubmit="saveOurEntityForm(event)" style="padding: 18px 20px;">
+        <div class="form-group">
+          <label>默认我方主体名称 *</label>
+          <input type="text" id="modal_our_entity_input" required />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="closeOurEntityModal()">取消</button>
           <button type="submit" class="btn btn-primary">💾 保存设置</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- ==================== 弹窗2：全局下拉选项自定义预设弹窗 ==================== -->
-  <div id="presets_modal" class="modal hidden">
-    <div class="modal-content" style="max-width: 780px;">
-      <div class="modal-header">
-        <h3>🎛️ 自定义下拉选项预设</h3>
-        <button class="close-btn" onclick="closePresetsModal()">&times;</button>
-      </div>
-      <form onsubmit="savePresetsForm(event)" style="padding: 16px 20px; overflow-y:auto;">
-        <p style="font-size:12px; color:#64748b; margin-bottom:12px;">
-          每项支持用逗号、顿号或换行分隔多个选项，保存后立即生效。
-        </p>
-        <div class="form-grid-4">
-          <div class="form-group span-2">
-            <label>① 合同类型</label>
-            <textarea id="preset_contract_types" rows="2"></textarea>
-          </div>
-          <div class="form-group span-2">
-            <label>② 合同状态</label>
-            <textarea id="preset_contract_statuses" rows="2"></textarea>
-          </div>
-          <div class="form-group span-2">
-            <label>③ 采购立项类型</label>
-            <textarea id="preset_project_types" rows="2"></textarea>
-          </div>
-          <div class="form-group span-2">
-            <label>④ 费用承担部门</label>
-            <textarea id="preset_cost_departments" rows="2"></textarea>
-          </div>
-          <div class="form-group span-2">
-            <label>⑤ 采购类型</label>
-            <textarea id="preset_procurement_types" rows="2"></textarea>
-          </div>
-          <div class="form-group span-2">
-            <label>⑥ 采购方式</label>
-            <textarea id="preset_procurement_methods" rows="2"></textarea>
-          </div>
-          <div class="form-group span-2">
-            <label>⑦ 预算科目名称</label>
-            <textarea id="preset_budget_subjects" rows="2"></textarea>
-          </div>
-          <div class="form-group span-2">
-            <label>⑧ 发票类型</label>
-            <textarea id="preset_invoice_types" rows="2"></textarea>
-          </div>
-        </div>
-        <div class="modal-footer" style="margin-top:14px; padding:12px 0 0 0;">
-          <button type="button" class="btn btn-outline" onclick="restoreDefaultPresets()">🔄 恢复默认</button>
-          <div style="flex:1;"></div>
-          <button type="button" class="btn btn-outline" onclick="closePresetsModal()">取消</button>
-          <button type="submit" class="btn btn-primary">💾 保存选项</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- ==================== 弹窗3：默认我方主体修改 ==================== -->
-  <div id="our_entity_modal" class="modal hidden">
-    <div class="modal-content modal-sm">
-      <div class="modal-header">
-        <h3>🏢 修改默认我方签约主体</h3>
-        <button class="close-btn" onclick="closeOurEntityModal()">&times;</button>
-      </div>
-      <form onsubmit="saveOurEntityForm(event)" style="padding: 16px 20px;">
-        <div class="form-group">
-          <label>默认我方签约主体名称 *</label>
-          <input type="text" id="modal_our_entity_input" required />
-        </div>
-        <div class="modal-footer" style="margin-top:16px; padding:0; border:none;">
-          <button type="button" class="btn btn-outline" onclick="closeOurEntityModal()">取消</button>
-          <button type="submit" class="btn btn-primary">保存设置</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- ==================== 弹窗4：合同编号规则设置 ==================== -->
+  <!-- ==================== 弹窗 4：合同编号规则设置 ==================== -->
   <div id="no_rule_modal" class="modal hidden">
-    <div class="modal-content modal-sm" style="max-width:540px;">
+    <div class="modal-content modal-md">
       <div class="modal-header">
-        <h3>🔢 合同编号生成规则</h3>
+        <h2>🔢 合同编号分段生成规则设置</h2>
         <button class="close-btn" onclick="closeNoRuleModal()">&times;</button>
       </div>
-      <form onsubmit="saveNoRuleForm(event)" style="padding: 16px 20px;">
-        <div class="form-grid-4" style="grid-template-columns: 1fr 1fr; gap:12px;">
-          <div class="form-group">
+      <form onsubmit="saveNoRuleForm(event)" style="padding: 18px 20px;">
+        <div class="form-grid-4">
+          <div class="form-group span-2">
             <label>① 固定前缀</label>
-            <input type="text" id="rule_prefix" oninput="updateNoRulePreview()" />
+            <input type="text" id="rule_prefix" placeholder="如：HT-ABC-" oninput="updateNoRulePreview()" />
           </div>
-          <div class="form-group">
-            <label>② 默认中间段</label>
-            <input type="text" id="rule_default_mid" oninput="updateNoRulePreview()" />
+          <div class="form-group span-2">
+            <label>② 默认自填中缀 (可在制单时自由改写)</label>
+            <input type="text" id="rule_default_mid" placeholder="如：ZX- 或留空" oninput="updateNoRulePreview()" />
           </div>
-          <div class="form-group">
-            <label>③ 年月日格式段</label>
+          <div class="form-group span-2">
+            <label>③ 日期格式段 (自动提取签订日期)</label>
             <select id="rule_date_part" onchange="updateNoRulePreview()">
-              <option value="YYYYMM">年月 6位 (YYYYMM)</option>
-              <option value="YYYYMM-">年月加横杠 (YYYYMM-)</option>
-              <option value="YYYYMMDD">年月日 8位 (YYYYMMDD)</option>
-              <option value="YYYYMMDD-">年月日加横杠 (YYYYMMDD-)</option>
-              <option value="YYYY">仅年份 4位 (YYYY)</option>
-              <option value="YYYY-">年份加横杠 (YYYY-)</option>
-              <option value="NONE">不包含日期</option>
+              <option value="YYYYMM">年月 YYYYMM (如 202603)</option>
+              <option value="YYYYMM-">年月带横杠 YYYYMM-</option>
+              <option value="YYYYMMDD">年月日 YYYYMMDD</option>
+              <option value="YYYYMMDD-">年月日带横杠 YYYYMMDD-</option>
+              <option value="YYYY">仅年份 YYYY</option>
+              <option value="YYYY-">年份带横杠 YYYY-</option>
+              <option value="NONE">不包含日期段</option>
             </select>
           </div>
           <div class="form-group">
-            <label>④ 递增流水号位数</label>
+            <label>④ 递增序号位数</label>
             <select id="rule_seq_digits" onchange="updateNoRulePreview()">
-              <option value="3">3位流水号 (001)</option>
-              <option value="4">4位流水号 (0001)</option>
-              <option value="2">2位流水号 (01)</option>
-              <option value="0">不自动加流水号</option>
+              <option value="2">2位 (01)</option>
+              <option value="3" selected>3位 (001)</option>
+              <option value="4">4位 (0001)</option>
+              <option value="0">无自动序号</option>
             </select>
           </div>
-          <div class="form-group" style="grid-column: span 2;">
+          <div class="form-group">
             <label>⑤ 固定后缀</label>
             <input type="text" id="rule_suffix" oninput="updateNoRulePreview()" />
           </div>
-          <div class="form-group" style="grid-column: span 2;">
-            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-              <input type="checkbox" id="rule_reset_yearly" style="width:auto;" checked />
-              按签订年份每年重新从 001 开始编号
-            </label>
-          </div>
         </div>
-        <div style="margin-top:12px; padding:10px 12px; background:#eff6ff; border-radius:6px; border:1px solid #bfdbfe;">
-          <span style="font-size:12px; color:#1e40af;">生成预览：</span>
-          <strong id="rule_live_preview" style="font-size:15px; color:#1d4ed8; margin-left:6px;">HT-ABC-202603001</strong>
+        <div class="form-group" style="margin-top:12px;">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="rule_reset_yearly" style="width:auto;" checked onchange="updateNoRulePreview()" />
+            跨年自动从 1 重新开始编号
+          </label>
         </div>
-        <div class="modal-footer" style="margin-top:16px; padding:0; border:none;">
+        <div class="rule-preview-banner">
+          👁️ 实时编号预览：<strong id="rule_live_preview">HT-ABC-202603001</strong>
+        </div>
+        <div class="modal-footer">
           <button type="button" class="btn btn-outline" onclick="closeNoRuleModal()">取消</button>
-          <button type="submit" class="btn btn-primary">保存规则</button>
+          <button type="submit" class="btn btn-primary">💾 保存合同编号规则</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- ==================== 弹窗5：采购立项编号规则设置 ==================== -->
+  <!-- ==================== 弹窗 5：采购立项编号规则设置 ==================== -->
   <div id="proc_no_rule_modal" class="modal hidden">
-    <div class="modal-content modal-sm" style="max-width:540px;">
+    <div class="modal-content modal-md">
       <div class="modal-header">
-        <h3>🔢 采购立项编号规则</h3>
+        <h2>🔢 采购立项编号分段规则设置</h2>
         <button class="close-btn" onclick="closeProcNoRuleModal()">&times;</button>
       </div>
-      <form onsubmit="saveProcNoRuleForm(event)" style="padding: 16px 20px;">
-        <div class="form-grid-4" style="grid-template-columns: 1fr 1fr; gap:12px;">
-          <div class="form-group">
+      <form onsubmit="saveProcNoRuleForm(event)" style="padding: 18px 20px;">
+        <div class="form-grid-4">
+          <div class="form-group span-2">
             <label>① 固定前缀</label>
-            <input type="text" id="prule_prefix" oninput="updateProcNoRulePreview()" />
+            <input type="text" id="prule_prefix" placeholder="如：LX" oninput="updateProcNoRulePreview()" />
           </div>
-          <div class="form-group">
-            <label>② 默认中间段</label>
-            <input type="text" id="prule_default_mid" oninput="updateProcNoRulePreview()" />
+          <div class="form-group span-2">
+            <label>② 默认自填中缀 (可在制单时自由改写)</label>
+            <input type="text" id="prule_default_mid" placeholder="如：-ABC- 或留空" oninput="updateProcNoRulePreview()" />
           </div>
-          <div class="form-group">
-            <label>③ 年月日格式段</label>
+          <div class="form-group span-2">
+            <label>③ 日期格式段 (自动提取立项批复日期)</label>
             <select id="prule_date_part" onchange="updateProcNoRulePreview()">
-              <option value="YYYYMMDD">年月日 8位 (YYYYMMDD)</option>
-              <option value="YYYYMMDD-">年月日加横杠 (YYYYMMDD-)</option>
-              <option value="YYYYMM">年月 6位 (YYYYMM)</option>
-              <option value="YYYY">仅年份 4位 (YYYY)</option>
-              <option value="NONE">不包含日期</option>
+              <option value="YYYYMMDD">年月日 YYYYMMDD (如 20260318)</option>
+              <option value="YYYYMMDD-">年月日带横杠 YYYYMMDD-</option>
+              <option value="YYYYMM">年月 YYYYMM</option>
+              <option value="YYYYMM-">年月带横杠 YYYYMM-</option>
+              <option value="YYYY">仅年份 YYYY</option>
+              <option value="YYYY-">年份带横杠 YYYY-</option>
+              <option value="NONE">不包含日期段</option>
             </select>
           </div>
           <div class="form-group">
-            <label>④ 递增流水号位数</label>
+            <label>④ 递增序号位数</label>
             <select id="prule_seq_digits" onchange="updateProcNoRulePreview()">
-              <option value="3">3位流水号 (001)</option>
-              <option value="4">4位流水号 (0001)</option>
-              <option value="2">2位流水号 (01)</option>
+              <option value="2">2位 (01)</option>
+              <option value="3" selected>3位 (001)</option>
+              <option value="4">4位 (0001)</option>
+              <option value="0">无自动序号</option>
             </select>
           </div>
-          <div class="form-group" style="grid-column: span 2;">
+          <div class="form-group">
             <label>⑤ 固定后缀</label>
             <input type="text" id="prule_suffix" oninput="updateProcNoRulePreview()" />
           </div>
-          <div class="form-group" style="grid-column: span 2;">
-            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-              <input type="checkbox" id="prule_reset_yearly" style="width:auto;" checked />
-              按立项年份每年重新累计流水号
-            </label>
-          </div>
         </div>
-        <div style="margin-top:12px; padding:10px 12px; background:#f5f3ff; border-radius:6px; border:1px solid #ddd6fe;">
-          <span style="font-size:12px; color:#5b21b6;">生成预览：</span>
-          <strong id="prule_live_preview" style="font-size:15px; color:#6d28d9; margin-left:6px;">LX20260318001</strong>
+        <div class="form-group" style="margin-top:12px;">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="prule_reset_yearly" style="width:auto;" checked onchange="updateProcNoRulePreview()" />
+            跨年自动从 1 重新开始编号
+          </label>
         </div>
-        <div class="modal-footer" style="margin-top:16px; padding:0; border:none;">
+        <div class="rule-preview-banner">
+          👁️ 实时编号预览：<strong id="prule_live_preview">LX20260318001</strong>
+        </div>
+        <div class="modal-footer">
           <button type="button" class="btn btn-outline" onclick="closeProcNoRuleModal()">取消</button>
-          <button type="submit" class="btn btn-primary">保存规则</button>
+          <button type="submit" class="btn btn-primary">💾 保存立项编号规则</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- ==================== 弹窗6：新增/编辑【合同台账】弹窗 ==================== -->
+  <!-- ==================== 弹窗 6：新增/编辑合同 ==================== -->
   <div id="form_modal" class="modal hidden">
     <div class="modal-content">
       <div class="modal-header">
-        <h3 id="form_modal_title">新增合同台账</h3>
+        <h2 id="form_modal_title">新增合同台账</h2>
         <button class="close-btn" onclick="closeFormModal()">&times;</button>
       </div>
       <form id="contract_form" onsubmit="submitContractForm(event)">
@@ -490,16 +470,16 @@
         <div class="section-title">一、合同基础信息</div>
         <div class="form-grid-4">
           <div class="form-group span-2">
-            <label style="display:flex; justify-content:space-between; align-items:center;">
+            <label class="label-with-action">
               <span>合同编号 *</span>
-              <a href="javascript:void(0)" id="toggle_no_mode_btn" onclick="toggleFreeContractNoMode()" style="font-size:12px; color:#2563eb; text-decoration:none;">✏️ 切换自由手填</a>
+              <span class="link-action-sm" id="toggle_no_mode_btn" onclick="toggleFreeContractNoMode()">✏️ 切换自由手填</span>
             </label>
-            <div id="segmented_no_box" class="segmented-no-wrapper">
-              <span id="seg_prefix" class="seg-addon seg-prefix">HT-ABC-</span>
-              <input type="text" id="seg_mid_custom_input" class="seg-mid-custom-input" placeholder="自定义段" oninput="onContractMidCustomChange()" />
-              <span id="seg_date" class="seg-addon seg-date">202603</span>
-              <input type="text" id="seg_middle_input" class="seg-seq-input" oninput="syncSegmentedContractNo()" />
-              <span id="seg_suffix" class="seg-addon seg-suffix"></span>
+            <div id="segmented_no_box" class="segmented-no-box">
+              <span id="seg_prefix" class="seg-static">HT-ABC-</span>
+              <input type="text" id="seg_mid_custom_input" class="seg-custom-mid-input" placeholder="自填段" oninput="onContractMidCustomChange()" />
+              <span id="seg_date" class="seg-static">202603</span>
+              <input type="text" id="seg_middle_input" class="seg-seq-input" placeholder="序号" oninput="syncSegmentedContractNo()" />
+              <span id="seg_suffix" class="seg-static"></span>
             </div>
             <input type="text" id="f_contract_no" class="hidden" required />
           </div>
@@ -514,75 +494,74 @@
             <select id="f_contract_type"></select>
           </div>
           <div class="form-group">
-            <label>合同状态</label>
+            <label>合同状态（随到期日自动判断）</label>
             <select id="f_status"></select>
           </div>
           <div class="form-group span-2">
-            <label>关联采购项目立项</label>
-            <div style="display:flex; gap:6px; align-items:center;">
-              <select id="f_procurement_id" style="flex:1; min-width:0;" onchange="onSelectLinkedProcurementInContractForm(this)">
-                <option value="">-- 暂不关联 --</option>
-              </select>
-              <button type="button" id="btn_unbind_proc_in_form" class="btn btn-danger btn-sm hidden" onclick="clearLinkedProcInContractForm()">🔓 解绑</button>
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label>我方签约主体 *</label>
+            <label>我方签约主体</label>
             <input type="text" id="f_our_entity" required />
           </div>
+
           <div class="form-group">
-            <label>签订日期 *</label>
-            <div class="date-combo-input">
-              <input type="text" id="f_sign_date" required onblur="onSignDateBlur(this)" />
-              <input type="date" class="native-date-trigger" tabindex="-1" onchange="pickDateToInput(this, 'f_sign_date', true)" />
+            <label>签订日期</label>
+            <div class="date-input-wrap">
+              <input type="text" id="f_sign_date" class="smart-date-text" placeholder="YYYY-MM-DD" onblur="onSignDateBlur(this)" />
+              <label class="date-picker-trigger">📅<input type="date" class="native-date-overlay" onchange="pickDateToInput(this, 'f_sign_date', true)" /></label>
             </div>
           </div>
           <div class="form-group">
-            <label>开始履约日期 *</label>
-            <div class="date-combo-input">
-              <input type="text" id="f_start_date" required onblur="normalizeDateInputElem(this)" />
-              <input type="date" class="native-date-trigger" tabindex="-1" onchange="pickDateToInput(this, 'f_start_date', false)" />
+            <label>履约开始日</label>
+            <div class="date-input-wrap">
+              <input type="text" id="f_start_date" class="smart-date-text" placeholder="YYYY-MM-DD" onblur="normalizeDateInputElem(this)" />
+              <label class="date-picker-trigger">📅<input type="date" class="native-date-overlay" onchange="pickDateToInput(this, 'f_start_date', false)" /></label>
             </div>
           </div>
-          <div class="form-group">
-            <label>合同到期日 *</label>
-            <div class="date-combo-input">
-              <input type="text" id="f_expiry_date" required onblur="normalizeDateInputElem(this)" />
-              <input type="date" class="native-date-trigger" tabindex="-1" onchange="pickDateToInput(this, 'f_expiry_date', false)" />
+          <div class="form-group span-2">
+            <label class="label-with-action">
+              <span>合同到期日</span>
+              <span style="display:inline-flex;align-items:center;gap:10px;font-weight:normal;">
+                <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:#b45309;font-weight:600;margin:0;" title="勾选后：距离到期>30天显示蓝色【需续期/另签】，<=30天显示橙红【待续期/另签】；不勾选则合同过期后直接变灰">
+                  <input type="checkbox" id="f_need_renewal" style="width:auto;margin:0;" onchange="onToggleNeedRenewalCheckbox()" />
+                  🔄 到期需续期/另签
+                </label>
+                <label id="f_renewal_done_wrap" class="hidden" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:#047857;font-weight:600;margin:0;">
+                  <input type="checkbox" id="f_renewal_done" style="width:auto;margin:0;" />
+                  ✅ 已完成续期/另签
+                </label>
+              </span>
+            </label>
+            <div class="date-input-wrap">
+              <input type="text" id="f_expiry_date" class="smart-date-text" placeholder="YYYY-MM-DD" oninput="syncContractStatusByExpiryDate(this.value)" onblur="normalizeDateInputElem(this)" />
+              <label class="date-picker-trigger">📅<input type="date" class="native-date-overlay" onchange="pickDateToInput(this, 'f_expiry_date', false)" /></label>
             </div>
           </div>
 
-          <div class="form-group">
-            <label>① 主合同扫描件</label>
-            <input type="file" id="f_attachment" accept=".pdf,.png,.jpg,.jpeg,.webp" />
-          </div>
-          <div class="form-group">
-            <label>③ 其他相关资料</label>
-            <input type="file" id="f_related_files" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xls,.xlsx,.zip,.rar" />
-          </div>
           <div class="form-group span-2">
-            <label>到期续期 / 另签设置</label>
-            <div class="renewal-check-bar">
-              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-weight:600;color:#1e40af;margin:0;">
-                <input type="checkbox" id="f_need_renewal" style="width:auto;" onchange="onToggleNeedRenewalCheckbox()" />
-                需续期 / 另签
-              </label>
-              <label id="f_renewal_done_wrap" class="hidden" style="display:flex;align-items:center;gap:5px;cursor:pointer;font-weight:600;color:#047857;margin:0;padding-left:10px;border-left:1px solid #cbd5e1;">
-                <input type="checkbox" id="f_renewal_done" style="width:auto;" />
-                ✅ 已完成续期 / 另签
-              </label>
-            </div>
+            <label class="label-with-action">
+              <span>🔗 关联采购项目立项（仅显示签合同且未关联的立项）</span>
+              <button type="button" id="btn_unbind_proc_in_form" class="btn btn-danger btn-sm hidden" style="padding:1px 6px;font-size:11px;" onclick="clearLinkedProcInContractForm()">🔓 解除绑定</button>
+            </label>
+            <select id="f_procurement_id" onchange="onSelectLinkedProcurementInContractForm(this)">
+              <option value="">-- 暂不关联 --</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>📄 主合同扫描件 (PDF/图片)</label>
+            <input type="file" id="f_attachment" accept=".pdf,.jpg,.jpeg,.png,.webp" />
+          </div>
+          <div class="form-group">
+            <label>📎 其他合同附件 (可多选)</label>
+            <input type="file" id="f_related_files" multiple />
           </div>
 
           <div class="form-group span-4">
-            <label>合同公共备注</label>
-            <input type="text" id="f_remark" />
+            <label>📝 合同公共备注（选填）</label>
+            <input type="text" id="f_remark" placeholder="合同级补充说明..." />
           </div>
         </div>
 
-        <div class="section-title" style="display:flex; justify-content:space-between; align-items:center;">
-          <span>二、对方单位及履约明细</span>
+        <div class="section-bar">
+          <div class="section-title" style="margin-bottom:0;border:none;">二、对方单位及款项明细（支持一合同多乙方）</div>
           <button type="button" class="btn btn-primary btn-sm" onclick="addCounterpartyCard()">+ 添加对方单位</button>
         </div>
         <div id="counterparties_container"></div>
@@ -595,35 +574,34 @@
     </div>
   </div>
 
-  <!-- ==================== 弹窗7：新增/编辑【采购项目台账】弹窗 ==================== -->
+  <!-- ==================== 弹窗 7：新增/编辑采购项目立项 ==================== -->
   <div id="proc_form_modal" class="modal hidden">
     <div class="modal-content">
       <div class="modal-header">
-        <h3 id="proc_form_modal_title">🛒 新增采购项目立项台账</h3>
+        <h2 id="proc_form_modal_title">🛒 新增采购项目立项台账</h2>
         <button class="close-btn" onclick="closeProcurementFormModal()">&times;</button>
       </div>
       <form id="procurement_form" onsubmit="submitProcurementForm(event)">
         <input type="hidden" id="p_form_id" />
-
-        <div class="section-title">一、采购立项基本信息与预算</div>
+        <div class="section-title">采购项目立项及决策信息</div>
         <div class="form-grid-4">
           <div class="form-group span-2">
-            <label style="display:flex; justify-content:space-between; align-items:center;">
-              <span>项目立项编号 *</span>
-              <a href="javascript:void(0)" id="toggle_p_no_mode_btn" onclick="toggleFreeProcNoMode()" style="font-size:12px; color:#2563eb; text-decoration:none;">✏️ 切换自由手填</a>
+            <label class="label-with-action">
+              <span>采购立项编号 *</span>
+              <span class="link-action-sm" id="toggle_p_no_mode_btn" onclick="toggleFreeProcNoMode()">✏️ 切换自由手填</span>
             </label>
-            <div id="p_segmented_no_box" class="segmented-no-wrapper">
-              <span id="p_seg_prefix" class="seg-addon seg-prefix">LX</span>
-              <input type="text" id="p_seg_mid_custom_input" class="seg-mid-custom-input" placeholder="自定义段" oninput="onProcMidCustomChange()" />
-              <span id="p_seg_date" class="seg-addon seg-date">20260318</span>
-              <input type="text" id="p_seg_middle_input" class="seg-seq-input" oninput="syncSegmentedProcNo()" />
-              <span id="p_seg_suffix" class="seg-addon seg-suffix"></span>
+            <div id="p_segmented_no_box" class="segmented-no-box">
+              <span id="p_seg_prefix" class="seg-static">LX</span>
+              <input type="text" id="p_seg_mid_custom_input" class="seg-custom-mid-input" placeholder="自填段" oninput="onProcMidCustomChange()" />
+              <span id="p_seg_date" class="seg-static">20260318</span>
+              <input type="text" id="p_seg_middle_input" class="seg-seq-input" placeholder="序号" oninput="syncSegmentedProcNo()" />
+              <span id="p_seg_suffix" class="seg-static"></span>
             </div>
             <input type="text" id="p_procurement_no" class="hidden" required />
           </div>
 
           <div class="form-group span-2">
-            <label>项目名称 *</label>
+            <label>采购项目名称 *</label>
             <input type="text" id="p_project_name" required />
           </div>
 
@@ -631,19 +609,16 @@
             <label>立项类型</label>
             <select id="p_project_type"></select>
           </div>
-
           <div class="form-group">
-            <label>费用承担部门 *</label>
-            <select id="p_cost_department" required></select>
+            <label>费用承担部门</label>
+            <select id="p_cost_department"></select>
           </div>
-
           <div class="form-group">
             <label>预算金额 (元)</label>
-            <input type="number" step="0.01" id="p_budget_amount" />
+            <input type="number" step="0.01" id="p_budget_amount" placeholder="0.00" />
           </div>
-
           <div class="form-group">
-            <label>预算科目名称</label>
+            <label>预算科目</label>
             <select id="p_budget_subject"></select>
           </div>
 
@@ -651,47 +626,39 @@
             <label>采购类型</label>
             <select id="p_procurement_type"></select>
           </div>
-
           <div class="form-group">
             <label>采购方式</label>
             <select id="p_procurement_method"></select>
           </div>
-
           <div class="form-group">
-            <label>立项时间 *</label>
-            <div class="date-combo-input">
-              <input type="text" id="p_approval_date" required onblur="onProcApprovalDateBlur(this)" />
-              <input type="date" class="native-date-trigger" tabindex="-1" onchange="pickDateToInput(this, 'p_approval_date', false); onProcApprovalDateBlur(document.getElementById('p_approval_date'));" />
+            <label>立项批复日期</label>
+            <div class="date-input-wrap">
+              <input type="text" id="p_approval_date" class="smart-date-text" placeholder="YYYY-MM-DD" onblur="onProcApprovalDateBlur(this)" />
+              <label class="date-picker-trigger">📅<input type="date" class="native-date-overlay" onchange="pickDateToInput(this, 'p_approval_date', false);onProcApprovalDateBlur(document.getElementById('p_approval_date'));" /></label>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>采购决策日期</label>
+            <div class="date-input-wrap">
+              <input type="text" id="p_decision_date" class="smart-date-text" placeholder="YYYY-MM-DD" onblur="normalizeDateInputElem(this)" />
+              <label class="date-picker-trigger">📅<input type="date" class="native-date-overlay" onchange="pickDateToInput(this, 'p_decision_date', false)" /></label>
             </div>
           </div>
 
           <div class="form-group">
-            <label>决策时间</label>
-            <div class="date-combo-input">
-              <input type="text" id="p_decision_date" onblur="normalizeDateInputElem(this)" />
-              <input type="date" class="native-date-trigger" tabindex="-1" onchange="pickDateToInput(this, 'p_decision_date', false)" />
+            <label>采购完成日期</label>
+            <div class="date-input-wrap">
+              <input type="text" id="p_completion_date" class="smart-date-text" placeholder="YYYY-MM-DD" onblur="normalizeDateInputElem(this)" />
+              <label class="date-picker-trigger">📅<input type="date" class="native-date-overlay" onchange="pickDateToInput(this, 'p_completion_date', false)" /></label>
             </div>
           </div>
-        </div>
-
-        <div class="section-title">二、寻源成交结果与合同关联</div>
-        <div class="form-grid-4">
-          <div class="form-group">
-            <label>采购完成时间</label>
-            <div class="date-combo-input">
-              <input type="text" id="p_completion_date" onblur="normalizeDateInputElem(this)" />
-              <input type="date" class="native-date-trigger" tabindex="-1" onchange="pickDateToInput(this, 'p_completion_date', false)" />
-            </div>
-          </div>
-
           <div class="form-group span-2">
-            <label>成交供应商全称</label>
+            <label>成交供应商</label>
             <input type="text" id="p_supplier_name" />
           </div>
-
           <div class="form-group">
             <label>成交金额 (元)</label>
-            <input type="number" step="0.01" id="p_deal_amount" />
+            <input type="number" step="0.01" id="p_deal_amount" placeholder="0.00" />
           </div>
 
           <div class="form-group">
@@ -701,33 +668,29 @@
               <option value="是">是</option>
             </select>
           </div>
-
           <div class="form-group span-2">
-            <label>选择已有合同</label>
-            <div style="display:flex; gap:6px; align-items:center;">
-              <select id="p_contract_id" style="flex:1; min-width:0;" onchange="onSelectLinkedContractInProcForm(this)">
-                <option value="">-- 暂不绑定 --</option>
-              </select>
-              <button type="button" id="btn_unbind_contract_in_form" class="btn btn-danger btn-sm hidden" onclick="clearLinkedContractInProcForm()">🔓 解绑</button>
-            </div>
+            <label class="label-with-action">
+              <span>关联已有合同（仅显示尚未绑定其他采购立项的合同）</span>
+              <button type="button" id="btn_unbind_contract_in_form" class="btn btn-danger btn-sm hidden" style="padding:1px 6px;font-size:11px;" onclick="clearLinkedContractInProcForm()">🔓 解除绑定</button>
+            </label>
+            <select id="p_contract_id" onchange="onSelectLinkedContractInProcForm(this)">
+              <option value="">-- 暂不绑定 --</option>
+            </select>
           </div>
-
           <div class="form-group">
-            <label>或预填合同编号</label>
+            <label>或手填对应合同编号</label>
             <input type="text" id="p_contract_no_manual" oninput="updateUnbindBtnVisibilityInProcForm()" />
           </div>
 
           <div class="form-group span-2">
-            <label>📁 上传立项相关资料</label>
-            <input type="file" id="p_procurement_files" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xls,.xlsx,.zip,.rar" />
+            <label>📁 上传立项资料（请示、批复、询比价单等，支持多选）</label>
+            <input type="file" id="p_procurement_files" multiple />
           </div>
-
           <div class="form-group span-2">
             <label>备注</label>
             <input type="text" id="p_remark" />
           </div>
         </div>
-
         <div class="modal-footer">
           <button type="button" class="btn btn-outline" onclick="closeProcurementFormModal()">取消</button>
           <button type="submit" id="btn_submit_procurement" class="btn btn-primary">💾 保存采购立项</button>
@@ -736,18 +699,18 @@
     </div>
   </div>
 
-  <!-- ==================== 弹窗8：全能详情与文件在线预览中心 ==================== -->
+  <!-- ==================== 弹窗 8：全能详情与多附件预览中心 ==================== -->
   <div id="detail_modal" class="modal hidden">
     <div class="modal-content modal-xl">
       <div class="modal-header">
-        <h3 id="detail_modal_title">台账详情与关联文件预览</h3>
+        <h2 id="detail_modal_title">台账详情与附件中心</h2>
         <button class="close-btn" onclick="closeDetailModal()">&times;</button>
       </div>
-      <div class="detail-body">
-        <div class="detail-info" id="detail_fields"></div>
-        <div class="detail-preview">
+      <div class="detail-split-body">
+        <div class="detail-info-pane" id="detail_fields"></div>
+        <div class="detail-preview-pane">
           <div class="preview-toolbar" id="attachment_toolbar"></div>
-          <div id="preview_container" class="preview-box"></div>
+          <div class="preview-container" id="preview_container"></div>
         </div>
       </div>
     </div>
