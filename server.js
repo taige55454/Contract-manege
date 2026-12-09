@@ -19,7 +19,7 @@ const tempUploadDir = path.resolve(uploadDir, '_temp');
 
 /**
  * 智能解析数据库路径：
- * 兼容历史版本 database.sqlite 与新版 contracts.db
+ * 若仅存在 database.sqlite，则先复制一份为 contracts.db 再进行表结构升级与映射迁移，保留原文件不动作为安全备份
  */
 function resolveSmartDatabasePath() {
   if (process.env.DB_PATH) return path.resolve(process.env.DB_PATH);
@@ -29,7 +29,11 @@ function resolveSmartDatabasePath() {
   const hasModern = fs.existsSync(modernPath);
 
   if (hasLegacy && !hasModern) {
-    return legacyPath;
+    try {
+      fs.copyFileSync(legacyPath, modernPath);
+    } catch (e) {
+      return legacyPath;
+    }
   }
   return modernPath;
 }
@@ -224,14 +228,13 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage, limits: { fileSize: 100 * 1024 * 1024 } });
 
-// ==================== 2. 多引擎自适应 SQLite 驱动封装（兼容 sqlite3 / better-sqlite3 / node:sqlite / sql.js） ====================
+// ==================== 2. 多引擎自适应 SQLite 驱动封装 ====================
 let dbRun;
 let dbGet;
 let dbAll;
 let dbClose;
 
 function initSqliteDriver() {
-  // 优先级 1：尝试加载 better-sqlite3
   try {
     const BetterSqlite3 = require('better-sqlite3');
     const rawDb = new BetterSqlite3(dbPath);
@@ -260,7 +263,6 @@ function initSqliteDriver() {
     return;
   } catch (e1) {}
 
-  // 优先级 2：尝试加载 sqlite3
   try {
     const sqlite3 = require('sqlite3').verbose();
     const rawDb = new sqlite3.Database(dbPath);
@@ -286,7 +288,6 @@ function initSqliteDriver() {
     return;
   } catch (e2) {}
 
-  // 优先级 3：尝试加载 Node 内置 node:sqlite
   try {
     const { DatabaseSync } = require('node:sqlite');
     const rawDb = new DatabaseSync(dbPath);
@@ -315,7 +316,6 @@ function initSqliteDriver() {
     return;
   } catch (e3) {}
 
-  // 优先级 4：尝试加载纯 JS 版 sql.js
   try {
     const initSqlJs = require('sql.js');
     let sqlJsDb = null;
@@ -367,7 +367,7 @@ function initSqliteDriver() {
     };
     return;
   } catch (e4) {
-    throw new Error('未找到可用的 SQLite 驱动！请执行 npm i better-sqlite3 或 npm i sqlite3 或 npm i sql.js');
+    throw new Error('未找到可用的 SQLite 驱动！');
   }
 }
 
@@ -413,64 +413,415 @@ async function ensureColumns(tableName, colsMap) {
 }
 
 /**
- * 自动找回历史版本数据库记录：
- * 若当前 contracts.db 为空，但同目录或项目根目录下存在含历史记录的 database.sqlite，自动无损导入全部数据
+ * 辅助函数：从旧行记录中按多个候选字段名取值
  */
-async function recoverLegacyDatabaseIfEmpty() {
+function pickFirstVal(obj, keys, fallback = '') {
+  if (!obj) return fallback;
+  for (const k of keys) {
+    if (obj[k] !== undefined && obj[k] !== null && String(obj[k]).trim() !== '') {
+      return obj[k];
+    }
+  }
+  return fallback;
+}
+
+/**
+ * 智能异构数据库表结构迁移引擎：
+ * 解决旧版 database.sqlite 与新版 contracts.db 表名、字段名不一致的问题！
+ * 1. 自动扫描当前库以及同目录下 database.sqlite 中的所有表名；
+ * 2. 若发现旧采购表（如 procurement_projects / procurement_items / projects 等），自动通过字段别名映射导入 procurements；
+ * 3. 若发现旧采购附件表（如 procurement_project_files / project_files 等），自动导入 procurement_files；
+ * 4. 若发现旧版合同对方单位子表（如 counterparties / contract_parties 等）或扁平字段，自动合成 counterparties_json！
+ */
+async function migrateAllLegacySchemasAndData() {
   if (process.env.DB_PATH) return;
-  try {
-    const cCountRow = await dbGet('SELECT COUNT(*) AS cnt FROM contracts');
-    const pCountRow = await dbGet('SELECT COUNT(*) AS cnt FROM procurements');
-    const currentTotal = Number(cCountRow?.cnt || 0) + Number(pCountRow?.cnt || 0);
-    if (currentTotal > 0) return;
 
-    const candidatePaths = [
-      path.resolve(DATA_ROOT, 'database.sqlite'),
-      path.resolve(__dirname, 'database.sqlite'),
-      path.resolve(__dirname, 'contracts.db')
-    ].filter((p) => p !== dbPath && fs.existsSync(p));
+  // 定义从指定 schema 前缀（如 main 或 legacy_db）迁移数据的核心逻辑
+  const migrateFromSchema = async (schemaPrefix) => {
+    const pfx = schemaPrefix ? `${schemaPrefix}.` : '';
+    const tablesRows = await dbAll(`SELECT name FROM ${pfx}sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`);
+    const tableNames = tablesRows.map((t) => t.name);
+    const tableSet = new Set(tableNames);
 
-    for (const oldPath of candidatePaths) {
+    // A. 迁移设置表 (settings / system_settings / app_settings)
+    const oldSettingsTables = tableNames.filter((n) => /^(app_settings|settings|system_settings|config)$/i.test(n));
+    for (const stTbl of oldSettingsTables) {
+      if (!schemaPrefix && stTbl === 'app_settings') continue;
       try {
-        const escapedOld = oldPath.replace(/'/g, "''");
-        await dbRun(`ATTACH DATABASE '${escapedOld}' AS legacy_db`);
-        const oldTables = await dbAll("SELECT name FROM legacy_db.sqlite_master WHERE type='table'");
-        const tableSet = new Set(oldTables.map((t) => t.name));
-
-        let oldTotal = 0;
-        if (tableSet.has('contracts')) {
-          const r = await dbGet('SELECT COUNT(*) AS cnt FROM legacy_db.contracts');
-          oldTotal += Number(r?.cnt || 0);
-        }
-        if (tableSet.has('procurements')) {
-          const r = await dbGet('SELECT COUNT(*) AS cnt FROM legacy_db.procurements');
-          oldTotal += Number(r?.cnt || 0);
-        }
-
-        if (oldTotal > 0) {
-          console.log(`🔄 检测到历史数据库 [${oldPath}] 含有 ${oldTotal} 条记录，正在自动无损恢复...`);
-          const copyTables = ['app_settings', 'procurements', 'procurement_files', 'contracts', 'contract_related_files'];
-          for (const tbl of copyTables) {
-            if (!tableSet.has(tbl)) continue;
-            const curColsInfo = await dbAll(`PRAGMA table_info(${tbl})`);
-            const oldColsInfo = await dbAll(`PRAGMA legacy_db.table_info(${tbl})`);
-            const oldColNames = new Set(oldColsInfo.map((c) => c.name));
-            const commonCols = curColsInfo.map((c) => c.name).filter((n) => oldColNames.has(n));
-            if (commonCols.length > 0) {
-              const colListStr = commonCols.join(', ');
-              await dbRun(`INSERT OR REPLACE INTO ${tbl} (${colListStr}) SELECT ${colListStr} FROM legacy_db.${tbl}`);
-            }
+        const sRows = await dbAll(`SELECT * FROM ${pfx}${stTbl}`);
+        for (const sr of sRows) {
+          const k = pickFirstVal(sr, ['key', 'setting_key', 'name', 'config_key'], '');
+          const v = pickFirstVal(sr, ['value', 'setting_value', 'val', 'config_value'], '');
+          if (k) {
+            await dbRun('INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)', [k, String(v)]);
           }
-          await dbRun('DETACH DATABASE legacy_db');
-          console.log('✅ 历史台账数据已 100% 自动恢复完毕！');
-          return;
         }
-        await dbRun('DETACH DATABASE legacy_db');
-      } catch (innerErr) {
-        try { await dbRun('DETACH DATABASE legacy_db'); } catch (e) {}
+      } catch (e) {}
+    }
+
+    // B. 迁移合同主表（当当前 contracts 表为空时，从 legacy_db.contracts 迁移）
+    const curContractCountRow = await dbGet('SELECT COUNT(*) AS cnt FROM contracts');
+    if (Number(curContractCountRow?.cnt || 0) === 0 && tableSet.has('contracts') && schemaPrefix) {
+      const oldContracts = await dbAll(`SELECT * FROM ${pfx}contracts ORDER BY id ASC`);
+      for (const oc of oldContracts) {
+        const cNo = String(pickFirstVal(oc, ['contract_no', 'no', 'code', 'contract_code'], '未编号')).trim();
+        const cName = String(pickFirstVal(oc, ['contract_name', 'name', 'title'], '未命名合同')).trim();
+        let cpJson = pickFirstVal(oc, ['counterparties_json', 'counterparties', 'parties_json'], '[]');
+        if (typeof cpJson !== 'string') cpJson = JSON.stringify(cpJson);
+
+        // 如果旧合同表是单乙方扁平字段（如 party_b / company_name / amount 直接在 contracts 表上）
+        if (!cpJson || cpJson === '[]') {
+          const flatCompany = pickFirstVal(oc, ['company_name', 'counterparty', 'party_b', 'supplier_name', 'vendor'], '');
+          const flatAmount = Number(pickFirstVal(oc, ['amount', 'contract_amount', 'total_amount'], 0));
+          if (flatCompany || flatAmount > 0) {
+            cpJson = JSON.stringify([{
+              company_name: flatCompany,
+              credit_code: pickFirstVal(oc, ['credit_code', 'tax_id'], ''),
+              summary: pickFirstVal(oc, ['summary', 'content', 'description'], ''),
+              contact_person: pickFirstVal(oc, ['contact_person', 'contact'], ''),
+              contact_phone: pickFirstVal(oc, ['contact_phone', 'phone', 'tel'], ''),
+              bank_account_name: pickFirstVal(oc, ['bank_account_name', 'account_name'], ''),
+              bank_account_no: pickFirstVal(oc, ['bank_account_no', 'account_no', 'bank_account'], ''),
+              bank_name: pickFirstVal(oc, ['bank_name', 'bank'], ''),
+              bank_code: pickFirstVal(oc, ['bank_code'], ''),
+              amount: flatAmount,
+              amount_excl_tax: Number(pickFirstVal(oc, ['amount_excl_tax', 'excl_tax_amount'], 0)),
+              tax_rate: pickFirstVal(oc, ['tax_rate', 'tax'], ''),
+              invoice_type: pickFirstVal(oc, ['invoice_type'], '增值税专用发票'),
+              currency: pickFirstVal(oc, ['currency'], 'CNY'),
+              perf_bond_amount: Number(pickFirstVal(oc, ['perf_bond_amount', 'performance_bond'], 0)),
+              perf_bond_status: pickFirstVal(oc, ['perf_bond_status'], '无'),
+              perf_bond_return_date: pickFirstVal(oc, ['perf_bond_return_date'], ''),
+              warranty_bond_amount: Number(pickFirstVal(oc, ['warranty_bond_amount', 'warranty_bond'], 0)),
+              warranty_bond_status: pickFirstVal(oc, ['warranty_bond_status'], '无'),
+              warranty_bond_expiry_date: pickFirstVal(oc, ['warranty_bond_expiry_date'], ''),
+              remark: ''
+            }]);
+          }
+        }
+
+        await dbRun(
+          `INSERT OR IGNORE INTO contracts (
+            id, seq_no, manual_rank, contract_no, contract_name, contract_type, our_entity,
+            sign_date, start_date, expiry_date, status, need_renewal, renewal_status,
+            procurement_id, attachment_path, remark, counterparties_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            oc.id,
+            pickFirstVal(oc, ['seq_no', 'seq'], ''),
+            oc.manual_rank ?? null,
+            cNo,
+            cName,
+            pickFirstVal(oc, ['contract_type', 'type', 'category'], '采购'),
+            pickFirstVal(oc, ['our_entity', 'party_a', 'our_company'], 'ABC公司'),
+            normalizeSmartDate(pickFirstVal(oc, ['sign_date', 'signed_date', 'signing_date'], '')),
+            normalizeSmartDate(pickFirstVal(oc, ['start_date', 'effective_date', 'begin_date'], '')),
+            normalizeSmartDate(pickFirstVal(oc, ['expiry_date', 'end_date', 'expire_date'], '')),
+            pickFirstVal(oc, ['status', 'state'], '生效中'),
+            Number(pickFirstVal(oc, ['need_renewal'], 0)) ? 1 : 0,
+            pickFirstVal(oc, ['renewal_status'], '无'),
+            pickFirstVal(oc, ['procurement_id', 'project_id', 'proc_id'], null),
+            pickFirstVal(oc, ['attachment_path', 'scan_file', 'main_file', 'file_path'], ''),
+            pickFirstVal(oc, ['remark', 'notes', 'memo'], ''),
+            cpJson,
+            pickFirstVal(oc, ['created_at'], getLocalTodayStr())
+          ]
+        );
       }
     }
-  } catch (e) {}
+
+    // C. 检查是否有旧版独立乙方表 (counterparties / contract_counterparties / contract_parties)
+    const partyTables = tableNames.filter((n) => /^(counterparties|contract_counterparties|contract_parties|parties)$/i.test(n));
+    for (const ptTbl of partyTables) {
+      try {
+        const ptRows = await dbAll(`SELECT * FROM ${pfx}${ptTbl} ORDER BY id ASC`);
+        const grouped = {};
+        for (const r of ptRows) {
+          const cid = r.contract_id;
+          if (!cid) continue;
+          if (!grouped[cid]) grouped[cid] = [];
+          grouped[cid].push(r);
+        }
+        for (const [cid, list] of Object.entries(grouped)) {
+          const curC = await dbGet('SELECT id, counterparties_json FROM contracts WHERE id = ?', [Number(cid)]);
+          if (curC) {
+            let existingArr = [];
+            try { existingArr = JSON.parse(curC.counterparties_json || '[]'); } catch (e) {}
+            const isEmpty = !existingArr.length || (existingArr.length === 1 && !existingArr[0].company_name && !existingArr[0].amount);
+            if (isEmpty) {
+              await dbRun('UPDATE contracts SET counterparties_json = ? WHERE id = ?', [JSON.stringify(list), Number(cid)]);
+            }
+          }
+        }
+      } catch (e) {}
+    }
+
+    // D. 检查合同如果在旧版使用了单行扁平字段，但 counterparties_json 为空，则自动补齐
+    const allContractsNow = await dbAll('SELECT * FROM contracts');
+    for (const c of allContractsNow) {
+      let arr = [];
+      try { arr = JSON.parse(c.counterparties_json || '[]'); } catch (e) {}
+      const isBlank = !arr.length || (arr.length === 1 && !arr[0].company_name && !arr[0].amount && !arr[0].summary);
+      if (isBlank && (c.company_name || c.party_b || c.counterparty || c.amount)) {
+        const patched = [{
+          company_name: pickFirstVal(c, ['company_name', 'counterparty', 'party_b', 'supplier_name'], ''),
+          credit_code: pickFirstVal(c, ['credit_code', 'tax_id'], ''),
+          summary: pickFirstVal(c, ['summary', 'content'], ''),
+          contact_person: pickFirstVal(c, ['contact_person', 'contact'], ''),
+          contact_phone: pickFirstVal(c, ['contact_phone', 'phone'], ''),
+          bank_account_name: pickFirstVal(c, ['bank_account_name', 'account_name'], ''),
+          bank_account_no: pickFirstVal(c, ['bank_account_no', 'account_no'], ''),
+          bank_name: pickFirstVal(c, ['bank_name', 'bank'], ''),
+          bank_code: pickFirstVal(c, ['bank_code'], ''),
+          amount: Number(pickFirstVal(c, ['amount', 'contract_amount'], 0)),
+          amount_excl_tax: Number(pickFirstVal(c, ['amount_excl_tax'], 0)),
+          tax_rate: pickFirstVal(c, ['tax_rate'], ''),
+          invoice_type: pickFirstVal(c, ['invoice_type'], '增值税专用发票'),
+          currency: pickFirstVal(c, ['currency'], 'CNY')
+        }];
+        await dbRun('UPDATE contracts SET counterparties_json = ? WHERE id = ?', [JSON.stringify(patched), c.id]);
+      }
+    }
+
+    // E. 迁移合同其他附件表 (contract_related_files / contract_files / related_files / attachments)
+    const curRelFilesCount = await dbGet('SELECT COUNT(*) AS cnt FROM contract_related_files');
+    if (Number(curRelFilesCount?.cnt || 0) === 0) {
+      const relTables = tableNames.filter((n) => /^(contract_related_files|contract_files|related_files|contract_attachments)$/i.test(n));
+      for (const rt of relTables) {
+        if (!schemaPrefix && rt === 'contract_related_files') continue;
+        try {
+          const rfRows = await dbAll(`SELECT * FROM ${pfx}${rt} ORDER BY id ASC`);
+          for (const rf of rfRows) {
+            const cid = pickFirstVal(rf, ['contract_id', 'cid'], null);
+            const fPath = pickFirstVal(rf, ['file_path', 'path', 'filename', 'url'], '');
+            const fName = pickFirstVal(rf, ['file_original_name', 'original_name', 'originalname', 'file_name', 'name'], path.basename(fPath));
+            if (cid && fPath) {
+              await dbRun(
+                'INSERT OR IGNORE INTO contract_related_files (id, contract_id, file_path, file_original_name, uploaded_at) VALUES (?, ?, ?, ?, ?)',
+                [rf.id, cid, fPath, fName, pickFirstVal(rf, ['uploaded_at', 'created_at'], getLocalTodayStr())]
+              );
+            }
+          }
+        } catch (e) {}
+      }
+    }
+
+    // F. 【核心】扫描并恢复采购项目立项表！
+    // 支持旧表名：procurement_projects / procurement_items / procurements / projects / purchasing_projects / purchase_projects 等
+    const curProcCountRow = await dbGet('SELECT COUNT(*) AS cnt FROM procurements');
+    if (Number(curProcCountRow?.cnt || 0) === 0) {
+      const candidateProcTables = tableNames.filter((n) => {
+        if (!schemaPrefix && n === 'procurements') return false;
+        if (/file|attach|setting|contract|party|sqlite/i.test(n)) return false;
+        return /(procure|project|purchas|lixiang|item)/i.test(n);
+      });
+
+      for (const oldProcTbl of candidateProcTables) {
+        try {
+          const oldProcRows = await dbAll(`SELECT * FROM ${pfx}${oldProcTbl} ORDER BY id ASC`);
+          if (!oldProcRows || oldProcRows.length === 0) continue;
+
+          console.log(`🔄 发现历史采购立项表 [${pfx}${oldProcTbl}] 共 ${oldProcRows.length} 条记录，正在自动映射恢复...`);
+          for (const op of oldProcRows) {
+            const pNo = String(pickFirstVal(op, [
+              'procurement_no', 'project_no', 'item_no', 'approval_no', 'lx_no', 'no', 'code', 'project_code'
+            ], `LX-${op.id}`)).trim();
+
+            const pName = String(pickFirstVal(op, [
+              'project_name', 'procurement_name', 'name', 'item_name', 'title'
+            ], '未命名采购项目')).trim();
+
+            const pType = String(pickFirstVal(op, [
+              'project_type', 'item_type', 'category', 'type'
+            ], '服务类项目')).trim();
+
+            const costDept = String(pickFirstVal(op, [
+              'cost_department', 'department', 'dept', 'bear_dept', 'apply_dept', 'expense_department'
+            ], '')).trim();
+
+            const budgetAmt = Number(pickFirstVal(op, [
+              'budget_amount', 'budget', 'estimate_amount', 'plan_amount'
+            ], 0));
+
+            const budgetSubj = String(pickFirstVal(op, [
+              'budget_subject', 'subject', 'account_subject', 'budget_item', 'budget_category'
+            ], '')).trim();
+
+            const procType = String(pickFirstVal(op, [
+              'procurement_type', 'purchase_type', 'proc_type', 'buy_type'
+            ], '小额零星采购')).trim();
+
+            const procMethod = String(pickFirstVal(op, [
+              'procurement_method', 'purchase_method', 'method', 'proc_method', 'bidding_method'
+            ], '')).trim();
+
+            const approvalDate = normalizeSmartDate(pickFirstVal(op, [
+              'approval_date', 'project_date', 'lixiang_date', 'apply_date', 'start_date'
+            ], ''));
+
+            const decisionDate = normalizeSmartDate(pickFirstVal(op, [
+              'decision_date', 'decide_date', 'audit_date', 'bid_date'
+            ], ''));
+
+            const completionDate = normalizeSmartDate(pickFirstVal(op, [
+              'completion_date', 'complete_date', 'finish_date', 'end_date', 'done_date'
+            ], ''));
+
+            const supplierName = String(pickFirstVal(op, [
+              'supplier_name', 'supplier', 'vendor', 'winning_supplier', 'deal_supplier', 'company_name', 'counterparty'
+            ], '')).trim();
+
+            const dealAmt = Number(pickFirstVal(op, [
+              'deal_amount', 'winning_amount', 'final_amount', 'contract_amount', 'amount'
+            ], 0));
+
+            const linkedCid = pickFirstVal(op, [
+              'contract_id', 'linked_contract_id', 'cid'
+            ], null);
+
+            const manualCNo = String(pickFirstVal(op, [
+              'contract_no_manual', 'contract_no', 'linked_contract_no', 'related_contract_no'
+            ], '')).trim();
+
+            const rawHasContract = pickFirstVal(op, [
+              'has_contract', 'is_contract', 'sign_contract', 'need_contract'
+            ], '');
+            let hasContract = '否';
+            if (
+              rawHasContract === '是' ||
+              rawHasContract === 1 ||
+              rawHasContract === '1' ||
+              rawHasContract === true ||
+              rawHasContract === 'true' ||
+              linkedCid ||
+              manualCNo
+            ) {
+              hasContract = '是';
+            }
+
+            const remark = String(pickFirstVal(op, [
+              'remark', 'notes', 'memo', 'description'
+            ], '')).trim();
+
+            await dbRun(
+              `INSERT OR IGNORE INTO procurements (
+                id, seq_no, manual_rank, procurement_no, project_name, project_type,
+                cost_department, budget_amount, budget_subject, procurement_type, procurement_method,
+                approval_date, decision_date, completion_date, supplier_name, deal_amount,
+                has_contract, contract_id, contract_no_manual, remark, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                op.id,
+                pickFirstVal(op, ['seq_no', 'seq'], ''),
+                op.manual_rank ?? null,
+                pNo,
+                pName,
+                pType,
+                costDept,
+                budgetAmt,
+                budgetSubj,
+                procType,
+                procMethod,
+                approvalDate,
+                decisionDate,
+                completionDate,
+                supplierName,
+                dealAmt,
+                hasContract,
+                linkedCid ? Number(linkedCid) : null,
+                manualCNo,
+                remark,
+                pickFirstVal(op, ['created_at'], getLocalTodayStr())
+              ]
+            );
+
+            // 如果旧采购立项行自身带有单文件字段（如 file_path / attachment_path），也自动转入 procurement_files
+            const inlineFile = pickFirstVal(op, ['file_path', 'attachment_path', 'attachment', 'files_json'], '');
+            if (inlineFile) {
+              try {
+                const parsedArr = inlineFile.startsWith('[') ? JSON.parse(inlineFile) : [inlineFile];
+                for (const item of parsedArr) {
+                  const fp = typeof item === 'string' ? item : (item.file_path || item.path || '');
+                  const fn = typeof item === 'string' ? path.basename(item) : (item.file_original_name || item.name || path.basename(fp));
+                  if (fp) {
+                    await dbRun(
+                      'INSERT INTO procurement_files (procurement_id, file_path, file_original_name) VALUES (?, ?, ?)',
+                      [op.id, fp, fn]
+                    );
+                  }
+                }
+              } catch (e) {}
+            }
+          }
+          console.log(`✅ 已成功从 [${pfx}${oldProcTbl}] 恢复 ${oldProcRows.length} 条采购立项记录！`);
+          break;
+        } catch (err) {
+          console.warn(`跳过表 ${oldProcTbl}:`, err.message);
+        }
+      }
+    }
+
+    // G. 扫描并恢复采购立项附件子表（如 procurement_project_files / project_files / procurement_attachments 等）
+    const curProcFilesCount = await dbGet('SELECT COUNT(*) AS cnt FROM procurement_files');
+    if (Number(curProcFilesCount?.cnt || 0) === 0) {
+      const candidateProcFileTables = tableNames.filter((n) => {
+        if (!schemaPrefix && n === 'procurement_files') return false;
+        if (/contract/i.test(n)) return false;
+        return /(procure|project|purchas|lixiang).*(file|attach|doc)/i.test(n);
+      });
+
+      for (const pfTbl of candidateProcFileTables) {
+        try {
+          const pfRows = await dbAll(`SELECT * FROM ${pfx}${pfTbl} ORDER BY id ASC`);
+          for (const pf of pfRows) {
+            const pid = pickFirstVal(pf, ['procurement_id', 'project_id', 'item_id', 'pid'], null);
+            const fPath = pickFirstVal(pf, ['file_path', 'path', 'filename', 'url'], '');
+            const fName = pickFirstVal(pf, ['file_original_name', 'original_name', 'originalname', 'file_name', 'name'], path.basename(fPath));
+            if (pid && fPath) {
+              await dbRun(
+                'INSERT OR IGNORE INTO procurement_files (id, procurement_id, file_path, file_original_name, uploaded_at) VALUES (?, ?, ?, ?, ?)',
+                [pf.id, Number(pid), fPath, fName, pickFirstVal(pf, ['uploaded_at', 'created_at'], getLocalTodayStr())]
+              );
+            }
+          }
+        } catch (e) {}
+      }
+    }
+  };
+
+  try {
+    await dbRun('PRAGMA foreign_keys = OFF');
+
+    // 第 1 步：先扫描当前正在使用的数据库文件内部是否有旧名字的表（针对用户已把 database.sqlite 改名为 contracts.db 的情况）
+    await migrateFromSchema('');
+
+    // 第 2 步：如果当前库里的 contracts 或 procurements 仍为空，继续扫描同目录及项目根目录下的 database.sqlite
+    const cCnt = Number((await dbGet('SELECT COUNT(*) AS cnt FROM contracts'))?.cnt || 0);
+    const pCnt = Number((await dbGet('SELECT COUNT(*) AS cnt FROM procurements'))?.cnt || 0);
+
+    if (cCnt === 0 || pCnt === 0) {
+      const externalDbPaths = [
+        path.resolve(DATA_ROOT, 'database.sqlite'),
+        path.resolve(__dirname, 'database.sqlite'),
+        path.resolve(__dirname, 'contracts.db')
+      ].filter((p) => p !== dbPath && fs.existsSync(p));
+
+      for (const extPath of externalDbPaths) {
+        try {
+          const escaped = extPath.replace(/'/g, "''");
+          await dbRun(`ATTACH DATABASE '${escaped}' AS legacy_db`);
+          await migrateFromSchema('legacy_db');
+          await dbRun('DETACH DATABASE legacy_db');
+        } catch (e) {
+          try { await dbRun('DETACH DATABASE legacy_db'); } catch (e2) {}
+        }
+      }
+    }
+
+    await dbRun('PRAGMA foreign_keys = ON');
+  } catch (e) {
+    try { await dbRun('PRAGMA foreign_keys = ON'); } catch (e2) {}
+  }
 }
 
 async function initDatabase() {
@@ -597,7 +948,8 @@ async function initDatabase() {
   await dbRun('CREATE INDEX IF NOT EXISTS idx_proc_files_pid ON procurement_files(procurement_id)');
   await dbRun('CREATE INDEX IF NOT EXISTS idx_proc_cid ON procurements(contract_id)');
 
-  await recoverLegacyDatabaseIfEmpty();
+  // 执行跨版本表结构与历史数据全自动迁移
+  await migrateAllLegacySchemasAndData();
 
   const defaultEntity = await getSetting('our_entity', null);
   if (defaultEntity === null) await setSetting('our_entity', 'ABC公司');
@@ -637,7 +989,7 @@ async function setSetting(key, value) {
   );
 }
 
-// ==================== 3. 内网协同访问控制中间件（含恒定时间防时序攻击比对） ====================
+// ==================== 3. 内网协同访问控制中间件 ====================
 function isLocalhostRequest(req) {
   const ip = req.ip || req.connection?.remoteAddress || '';
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
@@ -742,7 +1094,7 @@ app.post('/api/lan-auth/config', async (req, res) => {
   res.json({ success: true, token: makeLanToken(updated) });
 });
 
-// ==================== 4. 附件在线预览与下载路由（严格防目录穿越） ====================
+// ==================== 4. 附件在线预览与下载路由 ====================
 app.get('/uploads/*', (req, res) => {
   const relPath = req.params[0] || '';
   const absPath = path.resolve(uploadDir, relPath);
@@ -937,7 +1289,7 @@ async function reorderEntitySequence(tableName, id, targetPositionInput) {
 
   const dateCol = tableName === 'contracts' ? 'sign_date' : 'approval_date';
   const noCol = tableName === 'contracts' ? 'contract_no' : 'procurement_no';
-  const year = extractYearFromRecord(row[dateCol], row[noCol], row.created_at);
+  const year = extractYearFromRecord(row[dateCol], row[noCol], rCreated(row));
 
   let targetNum = parseInt(String(targetPositionInput || '').replace(/^\d{4}-/, ''), 10);
   if (isNaN(targetNum) || targetNum < 1) targetNum = 1;
@@ -967,7 +1319,11 @@ async function reorderEntitySequence(tableName, id, targetPositionInput) {
   }
 }
 
-// ==================== 6. 系统设置 API（主体、下拉预设、默认筛选视图、分段编号规则） ====================
+function rCreated(row) {
+  return row ? row.created_at : '';
+}
+
+// ==================== 6. 系统设置 API ====================
 let lastExpiryCheckDate = '';
 
 app.get('/api/settings/our-entity', async (req, res) => {
@@ -1172,7 +1528,7 @@ app.get('/api/procurements/next-no', async (req, res) => {
   res.json({ success: true, ...result });
 });
 
-// ==================== 7. 合同状态过期动态识别与批量预加载（消除 N+1 查询） ====================
+// ==================== 7. 合同状态过期动态识别与批量预加载 ====================
 async function getDynamicStatusPairFromPresets() {
   try {
     const raw = await getSetting('dropdown_presets', JSON.stringify(DEFAULT_PRESETS));
@@ -1223,14 +1579,14 @@ function normalizeCounterpartiesArray(rawJson) {
     const perfAmt = Number(cp.perf_bond_amount || 0);
     const warAmt = Number(cp.warranty_bond_amount || 0);
     return {
-      company_name: String(cp.company_name || '').trim(),
-      credit_code: String(cp.credit_code || '').trim(),
-      summary: String(cp.summary || '').trim(),
-      contact_person: String(cp.contact_person || '').trim(),
-      contact_phone: String(cp.contact_phone || '').trim(),
-      bank_account_name: String(cp.bank_account_name || '').trim(),
-      bank_account_no: String(cp.bank_account_no || '').trim(),
-      bank_name: String(cp.bank_name || '').trim(),
+      company_name: String(cp.company_name || cp.party_b || cp.counterparty || '').trim(),
+      credit_code: String(cp.credit_code || cp.tax_id || '').trim(),
+      summary: String(cp.summary || cp.content || '').trim(),
+      contact_person: String(cp.contact_person || cp.contact || '').trim(),
+      contact_phone: String(cp.contact_phone || cp.phone || '').trim(),
+      bank_account_name: String(cp.bank_account_name || cp.account_name || '').trim(),
+      bank_account_no: String(cp.bank_account_no || cp.account_no || '').trim(),
+      bank_name: String(cp.bank_name || cp.bank || '').trim(),
       bank_code: String(cp.bank_code || '').trim(),
       amount,
       amount_excl_tax: amountExcl,
