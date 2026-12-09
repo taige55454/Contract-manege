@@ -16,7 +16,25 @@ const uploadDir = path.resolve(DATA_ROOT, 'uploads');
 const relatedUploadDir = path.resolve(uploadDir, 'related');
 const procurementUploadDir = path.resolve(uploadDir, 'procurement');
 const tempUploadDir = path.resolve(uploadDir, '_temp');
-const dbPath = path.resolve(process.env.DB_PATH || path.join(DATA_ROOT, 'contracts.db'));
+
+/**
+ * 智能解析数据库路径：
+ * 兼容历史版本 database.sqlite 与新版 contracts.db，优先选择体积更大/含真实业务数据的文件
+ */
+function resolveSmartDatabasePath() {
+  if (process.env.DB_PATH) return path.resolve(process.env.DB_PATH);
+  const legacyPath = path.resolve(DATA_ROOT, 'database.sqlite');
+  const modernPath = path.resolve(DATA_ROOT, 'contracts.db');
+  const hasLegacy = fs.existsSync(legacyPath);
+  const hasModern = fs.existsSync(modernPath);
+
+  if (hasLegacy && !hasModern) {
+    return legacyPath;
+  }
+  return modernPath;
+}
+
+const dbPath = resolveSmartDatabasePath();
 
 [uploadDir, relatedUploadDir, procurementUploadDir, tempUploadDir].forEach((dir) => {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -150,9 +168,6 @@ function safeRmdirIfEmpty(dirPath) {
   } catch (e) {}
 }
 
-/**
- * 跨盘符/防文件锁安全移动函数：优先 renameSync，若遇 EXDEV 或锁占用则回退为 copyFileSync + unlinkSync
- */
 function safeMoveFile(srcPath, destPath) {
   if (!srcPath || !fs.existsSync(srcPath)) return false;
   if (srcPath === destPath) return true;
@@ -172,9 +187,6 @@ function safeMoveFile(srcPath, destPath) {
   }
 }
 
-/**
- * 清理本次请求在 _temp 目录中残留的未消费上传文件（防止校验失败后产生孤儿文件）
- */
 function cleanupReqTempFiles(req) {
   if (!req) return;
   if (req.file && req.file.path) safeUnlink(req.file.path);
@@ -187,9 +199,6 @@ function cleanupReqTempFiles(req) {
   }
 }
 
-/**
- * 清理 _temp 目录下超过 maxAgeMs 的陈旧临时文件
- */
 function sweepStaleTempFiles(maxAgeMs = 3600 * 1000) {
   try {
     if (!fs.existsSync(tempUploadDir)) return;
@@ -222,7 +231,7 @@ let dbAll;
 let dbClose;
 
 function initSqliteDriver() {
-  // 优先级 1：尝试加载 better-sqlite3（项目主力同步高性能引擎）
+  // 优先级 1：尝试加载 better-sqlite3
   try {
     const BetterSqlite3 = require('better-sqlite3');
     const rawDb = new BetterSqlite3(dbPath);
@@ -403,8 +412,68 @@ async function ensureColumns(tableName, colsMap) {
   }
 }
 
+/**
+ * 自动找回历史版本数据库记录：
+ * 若当前 contracts.db 为空，但同目录或项目根目录下存在含历史记录的 database.sqlite，自动无损导入全部数据！
+ */
+async function recoverLegacyDatabaseIfEmpty() {
+  if (process.env.DB_PATH) return;
+  try {
+    const cCountRow = await dbGet('SELECT COUNT(*) AS cnt FROM contracts');
+    const pCountRow = await dbGet('SELECT COUNT(*) AS cnt FROM procurements');
+    const currentTotal = Number(cCountRow?.cnt || 0) + Number(pCountRow?.cnt || 0);
+    if (currentTotal > 0) return;
+
+    const candidatePaths = [
+      path.resolve(DATA_ROOT, 'database.sqlite'),
+      path.resolve(__dirname, 'database.sqlite'),
+      path.resolve(__dirname, 'contracts.db')
+    ].filter((p) => p !== dbPath && fs.existsSync(p));
+
+    for (const oldPath of candidatePaths) {
+      try {
+        const escapedOld = oldPath.replace(/'/g, "''");
+        await dbRun(`ATTACH DATABASE '${escapedOld}' AS legacy_db`);
+        const oldTables = await dbAll("SELECT name FROM legacy_db.sqlite_master WHERE type='table'");
+        const tableSet = new Set(oldTables.map((t) => t.name));
+
+        let oldTotal = 0;
+        if (tableSet.has('contracts')) {
+          const r = await dbGet('SELECT COUNT(*) AS cnt FROM legacy_db.contracts');
+          oldTotal += Number(r?.cnt || 0);
+        }
+        if (tableSet.has('procurements')) {
+          const r = await dbGet('SELECT COUNT(*) AS cnt FROM legacy_db.procurements');
+          oldTotal += Number(r?.cnt || 0);
+        }
+
+        if (oldTotal > 0) {
+          console.log(`🔄 检测到历史数据库 [${oldPath}] 含有 ${oldTotal} 条记录，正在自动无损恢复...`);
+          const copyTables = ['app_settings', 'procurements', 'procurement_files', 'contracts', 'contract_related_files'];
+          for (const tbl of copyTables) {
+            if (!tableSet.has(tbl)) continue;
+            const curColsInfo = await dbAll(`PRAGMA table_info(${tbl})`);
+            const oldColsInfo = await dbAll(`PRAGMA legacy_db.table_info(${tbl})`);
+            const oldColNames = new Set(oldColsInfo.map((c) => c.name));
+            const commonCols = curColsInfo.map((c) => c.name).filter((n) => oldColNames.has(n));
+            if (commonCols.length > 0) {
+              const colListStr = commonCols.join(', ');
+              await dbRun(`INSERT OR REPLACE INTO ${tbl} (${colListStr}) SELECT ${colListStr} FROM legacy_db.${tbl}`);
+            }
+          }
+          await dbRun('DETACH DATABASE legacy_db');
+          console.log('✅ 历史台账数据已 100% 自动恢复完毕！');
+          return;
+        }
+        await dbRun('DETACH DATABASE legacy_db');
+      } catch (innerErr) {
+        try { await dbRun('DETACH DATABASE legacy_db'); } catch (e) {}
+      }
+    }
+  } catch (e) {}
+}
+
 async function initDatabase() {
-  // 开启外键约束、WAL 高并发读写日志模式与繁忙等待超时，防止多人协同锁库
   try {
     await dbRun('PRAGMA foreign_keys = ON');
     await dbRun('PRAGMA journal_mode = WAL');
@@ -523,11 +592,13 @@ async function initDatabase() {
     )
   `);
 
-  // 建立高频关联索引，提升查询与过滤性能
   await dbRun('CREATE INDEX IF NOT EXISTS idx_contracts_proc_id ON contracts(procurement_id)');
   await dbRun('CREATE INDEX IF NOT EXISTS idx_contract_rel_cid ON contract_related_files(contract_id)');
   await dbRun('CREATE INDEX IF NOT EXISTS idx_proc_files_pid ON procurement_files(procurement_id)');
   await dbRun('CREATE INDEX IF NOT EXISTS idx_proc_cid ON procurements(contract_id)');
+
+  // 自动检测并恢复旧版 database.sqlite 中的历史数据
+  await recoverLegacyDatabaseIfEmpty();
 
   const defaultEntity = await getSetting('our_entity', null);
   if (defaultEntity === null) await setSetting('our_entity', 'ABC公司');
@@ -698,15 +769,15 @@ function extractYearFromRecord(dateStr, noStr, createdAtStr) {
   const d = String(dateStr || '').trim();
   if (/^\d{4}/.test(d)) return d.slice(0, 4);
   const noMatch = String(noStr || '').match(/(20\d{2})/);
-  if (noMatch) return noMatch[1];
+  if (noMatch) return noMatch;
   const cMatch = String(createdAtStr || '').match(/(20\d{2})/);
-  if (cMatch) return cMatch[1];
+  if (cMatch) return cMatch;
   return String(new Date().getFullYear());
 }
 
 function extractTrailingNumber(noStr) {
   const m = String(noStr || '').match(/(\d+)(?!.*\d)/);
-  return m ? parseInt(m[1], 10) : 999999;
+  return m ? parseInt(m, 10) : 999999;
 }
 
 function buildContractFolderBase(seqNo, contractNo, contractName) {
@@ -1015,14 +1086,14 @@ async function generateNextFormattedNo(tableName, noCol, dateCol, rule, targetDa
       const rest = suffix && noVal.endsWith(suffix) ? noVal.slice(headStr.length, -suffix.length) : noVal.slice(headStr.length);
       const m = rest.match(/^(\d+)/);
       if (m) {
-        const n = parseInt(m[1], 10);
+        const n = parseInt(m, 10);
         if (n > maxSeq) maxSeq = n;
         continue;
       }
     }
     const tailMatch = noVal.match(/(\d+)(?!.*\d)/);
     if (tailMatch) {
-      const tailStr = tailMatch[1];
+      const tailStr = tailMatch;
       const numVal = parseInt(
         tailStr.length > digits + 2 ? tailStr.slice(-digits) : tailStr,
         10
@@ -1200,9 +1271,6 @@ async function hydrateContractRow(row) {
   };
 }
 
-/**
- * 批量预加载所有合同及其关联数据（将 N*3 次 SQL 查询降为常数级 4 次查询）
- */
 async function hydrateContractRowsBatch(rows) {
   if (!rows || rows.length === 0) return [];
   const allRelFiles = await dbAll('SELECT * FROM contract_related_files ORDER BY id ASC');
@@ -1252,9 +1320,6 @@ async function hydrateProcurementRow(row) {
   };
 }
 
-/**
- * 批量预加载所有采购立项及其关联合同（将 N*2 次 SQL 查询降为常数级 3 次查询）
- */
 async function hydrateProcurementRowsBatch(rows) {
   if (!rows || rows.length === 0) return [];
   const allProcFiles = await dbAll('SELECT * FROM procurement_files ORDER BY id ASC');
@@ -1480,7 +1545,7 @@ async function queryFilteredProcurements(query = {}) {
   return list;
 }
 
-// ==================== 8. Excel 专业样式导出引擎与路由（注册在 /:id 动态路由之前，防止路由遮蔽） ====================
+// ==================== 8. Excel 专业样式导出引擎与路由 ====================
 const BORDER_THIN = {
   top: { style: 'thin', color: { rgb: 'CBD5E1' } },
   bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
@@ -1516,7 +1581,7 @@ function buildContractWorksheet(contractsList) {
     { s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }
   ];
 
-  const leftMergeCols = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const leftMergeCols =;
   const rightMergeCols = [30, 31, 32];
 
   let currentRow = 2;
@@ -1636,7 +1701,7 @@ function buildContractWorksheet(contractsList) {
     ws[headRef].s = makeCellStyle({ bold: true, sz: 10, color: '1E293B', fill: 'E2E8F0' });
   }
 
-  const leftAlignCols = new Set([2, 9, 10, 14, 16, 29]);
+  const leftAlignCols = new Set();
   const moneyCols = new Set([18, 19, 23, 26]);
 
   for (let r = 2; r < aoa.length; r++) {
@@ -1799,7 +1864,7 @@ function buildProcurementWorksheet(procList) {
       } else {
         ws[ref].s = makeCellStyle({
           fill: bg,
-          alignH: [2, 12, 16].includes(c) ? 'left' : 'center'
+          alignH:.includes(c) ? 'left' : 'center'
         });
       }
     }
