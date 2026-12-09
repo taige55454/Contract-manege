@@ -249,7 +249,7 @@ function initSqliteDriver() {
     return;
   } catch (e3) {}
 
-  // 优先级 4：尝试加载纯 JS 版 sql.js（如果项目使用 sql.js 免编译方案）
+  // 优先级 4：尝试加载纯 JS 版 sql.js
   try {
     const initSqlJs = require('sql.js');
     let sqlJsDb = null;
@@ -1321,511 +1321,7 @@ async function queryFilteredProcurements(query = {}) {
   return list;
 }
 
-// ==================== 8. 合同 CRUD 与附件、调序、续期状态管理 API ====================
-app.get('/api/contracts', async (req, res) => {
-  try {
-    const data = await queryFilteredContracts(req.query);
-    res.json({ success: true, data });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.get('/api/contracts/:id', async (req, res) => {
-  const row = await dbGet('SELECT * FROM contracts WHERE id = ?', [req.params.id]);
-  if (!row) return res.status(404).json({ success: false, message: '合同不存在' });
-  res.json({ success: true, data: await hydrateContractRow(row) });
-});
-
-const contractUploadMiddleware = upload.fields([
-  { name: 'attachment', maxCount: 1 },
-  { name: 'related_files', maxCount: 30 }
-]);
-
-async function storeContractUploadedFiles(contractId, filesObj) {
-  const row = await dbGet('SELECT * FROM contracts WHERE id = ?', [contractId]);
-  if (!row) return;
-  const baseName = buildContractFolderBase(row.seq_no || 'TEMP', row.contract_no, row.contract_name);
-
-  if (filesObj?.attachment?.[0]) {
-    const f = filesObj.attachment[0];
-    if (row.attachment_path) safeUnlink(path.join(uploadDir, row.attachment_path));
-    const ext = path.extname(decodeFilename(f.originalname)) || '.pdf';
-    const newRel = `${baseName}${ext}`;
-    fs.renameSync(f.path, path.join(uploadDir, newRel));
-    await dbRun('UPDATE contracts SET attachment_path = ? WHERE id = ?', [newRel, contractId]);
-  }
-
-  if (filesObj?.related_files?.length > 0) {
-    const folderRel = `related/${baseName}_其他合同附件`;
-    const folderAbs = path.join(uploadDir, folderRel);
-    if (!fs.existsSync(folderAbs)) fs.mkdirSync(folderAbs, { recursive: true });
-
-    for (const rf of filesObj.related_files) {
-      const origName = sanitizeFilePart(decodeFilename(rf.originalname));
-      let destName = origName;
-      if (fs.existsSync(path.join(folderAbs, destName))) {
-        const ext = path.extname(origName);
-        const stem = path.basename(origName, ext);
-        destName = `${stem}_${Date.now().toString().slice(-4)}${ext}`;
-      }
-      const relPath = `${folderRel}/${destName}`;
-      fs.renameSync(rf.path, path.join(uploadDir, relPath));
-      await dbRun(
-        'INSERT INTO contract_related_files (contract_id, file_path, file_original_name) VALUES (?, ?, ?)',
-        [contractId, relPath, origName]
-      );
-    }
-  }
-}
-
-async function syncBidirectionalContractProcurement(contractId, contractNo, newProcId) {
-  await dbRun(
-    'UPDATE procurements SET contract_id = NULL WHERE contract_id = ? AND id != ?',
-    [contractId, newProcId || 0]
-  );
-  if (newProcId) {
-    await dbRun('UPDATE contracts SET procurement_id = NULL WHERE procurement_id = ? AND id != ?', [newProcId, contractId]);
-    await dbRun(
-      "UPDATE procurements SET contract_id = ?, has_contract = '是', contract_no_manual = ? WHERE id = ?",
-      [contractId, contractNo, newProcId]
-    );
-  }
-}
-
-app.post('/api/contracts', contractUploadMiddleware, async (req, res) => {
-  try {
-    const b = req.body;
-    const contractNo = String(b.contract_no || '').trim();
-    const contractName = String(b.contract_name || '').trim();
-    if (!contractNo || !contractName) {
-      return res.status(400).json({ success: false, message: '合同编号与合同名称不能为空' });
-    }
-
-    const signDate = normalizeSmartDate(b.sign_date);
-    const startDate = normalizeSmartDate(b.start_date);
-    const expiryDate = normalizeSmartDate(b.expiry_date);
-    const counterparties = normalizeCounterpartiesArray(b.counterparties_json);
-    const procId = b.procurement_id ? Number(b.procurement_id) : null;
-
-    let status = String(b.status || '生效中').trim();
-    const today = getLocalTodayStr();
-    const { activeLabel, expiredLabel } = await getDynamicStatusPairFromPresets();
-    if (expiryDate && expiryDate < today && /生效|履行|执行|正常|进行/.test(status)) {
-      status = expiredLabel;
-    } else if (expiryDate && expiryDate >= today && /到期|过期|期满|超期|逾期/.test(status)) {
-      status = activeLabel;
-    }
-
-    const needRenewal = Number(b.need_renewal) === 1 ? 1 : 0;
-    const renewalStatus = needRenewal
-      ? (b.renewal_status === '已续期/另签' ? '已续期/另签' : '待续期/另签')
-      : '无';
-
-    const insertRes = await dbRun(
-      `INSERT INTO contracts (
-        contract_no, contract_name, contract_type, our_entity,
-        sign_date, start_date, expiry_date, status,
-        need_renewal, renewal_status,
-        procurement_id, remark, counterparties_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        contractNo,
-        contractName,
-        b.contract_type || '采购',
-        b.our_entity || 'ABC公司',
-        signDate,
-        startDate,
-        expiryDate,
-        status,
-        needRenewal,
-        renewalStatus,
-        procId,
-        String(b.remark || '').trim(),
-        JSON.stringify(counterparties)
-      ]
-    );
-
-    const newId = insertRes.lastID;
-    await syncBidirectionalContractProcurement(newId, contractNo, procId);
-    await storeContractUploadedFiles(newId, req.files);
-    await recomputeAllContractSeqAndFiles();
-
-    res.json({ success: true, id: newId });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.put('/api/contracts/:id', contractUploadMiddleware, async (req, res) => {
-  try {
-    const id = Number(req.params.id);
-    const existing = await dbGet('SELECT * FROM contracts WHERE id = ?', [id]);
-    if (!existing) return res.status(404).json({ success: false, message: '合同不存在' });
-
-    const b = req.body;
-    const contractNo = String(b.contract_no || '').trim();
-    const contractName = String(b.contract_name || '').trim();
-    const signDate = normalizeSmartDate(b.sign_date);
-    const startDate = normalizeSmartDate(b.start_date);
-    const expiryDate = normalizeSmartDate(b.expiry_date);
-    const counterparties = normalizeCounterpartiesArray(b.counterparties_json);
-    const procId = b.procurement_id ? Number(b.procurement_id) : null;
-
-    let status = String(b.status || existing.status).trim();
-    const today = getLocalTodayStr();
-    const { activeLabel, expiredLabel } = await getDynamicStatusPairFromPresets();
-    if (expiryDate && expiryDate < today && /生效|履行|执行|正常|进行/.test(status)) {
-      status = expiredLabel;
-    } else if (expiryDate && expiryDate >= today && /到期|过期|期满|超期|逾期/.test(status)) {
-      status = activeLabel;
-    }
-
-    const needRenewal = b.need_renewal !== undefined ? (Number(b.need_renewal) === 1 ? 1 : 0) : Number(existing.need_renewal || 0);
-    const renewalStatus = needRenewal
-      ? (b.renewal_status === '已续期/另签' ? '已续期/另签' : '待续期/另签')
-      : '无';
-
-    await dbRun(
-      `UPDATE contracts SET
-        contract_no = ?, contract_name = ?, contract_type = ?, our_entity = ?,
-        sign_date = ?, start_date = ?, expiry_date = ?, status = ?,
-        need_renewal = ?, renewal_status = ?,
-        procurement_id = ?, remark = ?, counterparties_json = ?
-       WHERE id = ?`,
-      [
-        contractNo,
-        contractName,
-        b.contract_type || '采购',
-        b.our_entity || 'ABC公司',
-        signDate,
-        startDate,
-        expiryDate,
-        status,
-        needRenewal,
-        renewalStatus,
-        procId,
-        String(b.remark ?? existing.remark ?? '').trim(),
-        JSON.stringify(counterparties),
-        id
-      ]
-    );
-
-    await syncBidirectionalContractProcurement(id, contractNo, procId);
-    await storeContractUploadedFiles(id, req.files);
-    await recomputeAllContractSeqAndFiles();
-
-    res.json({ success: true, id });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.post('/api/contracts/:id/reorder', async (req, res) => {
-  try {
-    const id = Number(req.params.id);
-    await reorderEntitySequence('contracts', id, req.body.target_seq);
-    const updated = await dbGet('SELECT seq_no FROM contracts WHERE id = ?', [id]);
-    res.json({ success: true, seq_no: updated?.seq_no });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.post('/api/contracts/:id/renewal', async (req, res) => {
-  try {
-    const id = Number(req.params.id);
-    const row = await dbGet('SELECT * FROM contracts WHERE id = ?', [id]);
-    if (!row) return res.status(404).json({ success: false, message: '合同不存在' });
-
-    const needRenewal = req.body.need_renewal !== undefined ? (Number(req.body.need_renewal) === 1 ? 1 : 0) : Number(row.need_renewal || 0);
-    const renewalStatus = needRenewal
-      ? (req.body.renewal_status === '已续期/另签' ? '已续期/另签' : '待续期/另签')
-      : '无';
-
-    await dbRun('UPDATE contracts SET need_renewal = ?, renewal_status = ? WHERE id = ?', [needRenewal, renewalStatus, id]);
-    res.json({ success: true, need_renewal: needRenewal, renewal_status: renewalStatus });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.delete('/api/contracts/:id', async (req, res) => {
-  const id = Number(req.params.id);
-  const row = await dbGet('SELECT * FROM contracts WHERE id = ?', [id]);
-  if (!row) return res.status(404).json({ success: false, message: '合同不存在' });
-
-  if (row.attachment_path) safeUnlink(path.join(uploadDir, row.attachment_path));
-  const relFiles = await dbAll('SELECT * FROM contract_related_files WHERE contract_id = ?', [id]);
-  const dirs = new Set();
-  for (const rf of relFiles) {
-    const abs = path.join(uploadDir, rf.file_path);
-    dirs.add(path.dirname(abs));
-    safeUnlink(abs);
-  }
-  dirs.forEach((d) => safeRmdirIfEmpty(d));
-
-  await dbRun('UPDATE procurements SET contract_id = NULL WHERE contract_id = ?', [id]);
-  await dbRun('DELETE FROM contract_related_files WHERE contract_id = ?', [id]);
-  await dbRun('DELETE FROM contracts WHERE id = ?', [id]);
-  await recomputeAllContractSeqAndFiles();
-
-  res.json({ success: true });
-});
-
-app.post('/api/contracts/:id/attachment', upload.single('attachment'), async (req, res) => {
-  try {
-    const id = Number(req.params.id);
-    if (!req.file) return res.status(400).json({ success: false, message: '未选择文件' });
-    await storeContractUploadedFiles(id, { attachment: [req.file] });
-    const updated = await dbGet('SELECT attachment_path FROM contracts WHERE id = ?', [id]);
-    res.json({ success: true, attachment_path: updated.attachment_path });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.post('/api/contracts/:id/related-files', upload.array('related_files', 30), async (req, res) => {
-  try {
-    const id = Number(req.params.id);
-    await storeContractUploadedFiles(id, { related_files: req.files || [] });
-    const list = await dbAll('SELECT * FROM contract_related_files WHERE contract_id = ? ORDER BY id ASC', [id]);
-    res.json({ success: true, related_files: list });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.delete('/api/contracts/:id/related-files/:fileId', async (req, res) => {
-  const rf = await dbGet('SELECT * FROM contract_related_files WHERE id = ? AND contract_id = ?', [req.params.fileId, req.params.id]);
-  if (rf) {
-    const abs = path.join(uploadDir, rf.file_path);
-    safeUnlink(abs);
-    safeRmdirIfEmpty(path.dirname(abs));
-    await dbRun('DELETE FROM contract_related_files WHERE id = ?', [rf.id]);
-  }
-  res.json({ success: true });
-});
-
-app.post('/api/contracts/:id/unbind-procurement', async (req, res) => {
-  const id = Number(req.params.id);
-  const row = await dbGet('SELECT * FROM contracts WHERE id = ?', [id]);
-  if (row && row.procurement_id) {
-    await dbRun("UPDATE procurements SET contract_id = NULL, has_contract = '否', contract_no_manual = '' WHERE id = ?", [row.procurement_id]);
-  }
-  await dbRun('UPDATE contracts SET procurement_id = NULL WHERE id = ?', [id]);
-  await dbRun("UPDATE procurements SET contract_id = NULL, has_contract = '否', contract_no_manual = '' WHERE contract_id = ?", [id]);
-  res.json({ success: true });
-});
-
-// ==================== 9. 采购立项 CRUD 与资料、调序管理 API ====================
-app.get('/api/procurements', async (req, res) => {
-  try {
-    const data = await queryFilteredProcurements(req.query);
-    res.json({ success: true, data });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.get('/api/procurements/:id', async (req, res) => {
-  const row = await dbGet('SELECT * FROM procurements WHERE id = ?', [req.params.id]);
-  if (!row) return res.status(404).json({ success: false, message: '采购立项不存在' });
-  res.json({ success: true, data: await hydrateProcurementRow(row) });
-});
-
-async function storeProcurementUploadedFiles(procId, filesArr) {
-  if (!filesArr || filesArr.length === 0) return;
-  const row = await dbGet('SELECT * FROM procurements WHERE id = ?', [procId]);
-  if (!row) return;
-  const folderName = buildProcFolderName(row.seq_no || 'TEMP', row.procurement_no, row.project_name);
-  const folderRel = `procurement/${folderName}`;
-  const folderAbs = path.join(uploadDir, folderRel);
-  if (!fs.existsSync(folderAbs)) fs.mkdirSync(folderAbs, { recursive: true });
-
-  for (const f of filesArr) {
-    const origName = sanitizeFilePart(decodeFilename(f.originalname));
-    let destName = origName;
-    if (fs.existsSync(path.join(folderAbs, destName))) {
-      const ext = path.extname(origName);
-      const stem = path.basename(origName, ext);
-      destName = `${stem}_${Date.now().toString().slice(-4)}${ext}`;
-    }
-    const relPath = `${folderRel}/${destName}`;
-    fs.renameSync(f.path, path.join(uploadDir, relPath));
-    await dbRun(
-      'INSERT INTO procurement_files (procurement_id, file_path, file_original_name) VALUES (?, ?, ?)',
-      [procId, relPath, origName]
-    );
-  }
-}
-
-app.post('/api/procurements', upload.array('procurement_files', 30), async (req, res) => {
-  try {
-    const b = req.body;
-    const procNo = String(b.procurement_no || '').trim();
-    const projName = String(b.project_name || '').trim();
-    if (!procNo || !projName) {
-      return res.status(400).json({ success: false, message: '立项编号与项目名称不能为空' });
-    }
-
-    const contractId = b.contract_id ? Number(b.contract_id) : null;
-    const hasContract = contractId ? '是' : (b.has_contract || '否');
-
-    const insertRes = await dbRun(
-      `INSERT INTO procurements (
-        procurement_no, project_name, project_type, cost_department,
-        budget_amount, budget_subject, procurement_type, procurement_method,
-        approval_date, decision_date, completion_date, supplier_name,
-        deal_amount, has_contract, contract_id, contract_no_manual, remark
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        procNo,
-        projName,
-        b.project_type || '服务类项目',
-        b.cost_department || '',
-        Number(b.budget_amount || 0),
-        b.budget_subject || '',
-        b.procurement_type || '小额零星采购',
-        b.procurement_method || '',
-        normalizeSmartDate(b.approval_date),
-        normalizeSmartDate(b.decision_date),
-        normalizeSmartDate(b.completion_date),
-        b.supplier_name || '',
-        Number(b.deal_amount || 0),
-        hasContract,
-        contractId,
-        b.contract_no_manual || '',
-        b.remark || ''
-      ]
-    );
-
-    const newId = insertRes.lastID;
-    if (contractId) {
-      await dbRun('UPDATE contracts SET procurement_id = ? WHERE id = ?', [newId, contractId]);
-    }
-    await storeProcurementUploadedFiles(newId, req.files || []);
-    await recomputeAllProcurementSeqAndFiles();
-
-    res.json({ success: true, id: newId });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.put('/api/procurements/:id', upload.array('procurement_files', 30), async (req, res) => {
-  try {
-    const id = Number(req.params.id);
-    const existing = await dbGet('SELECT * FROM procurements WHERE id = ?', [id]);
-    if (!existing) return res.status(404).json({ success: false, message: '采购立项不存在' });
-
-    const b = req.body;
-    const contractId = b.contract_id ? Number(b.contract_id) : null;
-    const hasContract = contractId ? '是' : (b.has_contract || '否');
-
-    await dbRun(
-      `UPDATE procurements SET
-        procurement_no = ?, project_name = ?, project_type = ?, cost_department = ?,
-        budget_amount = ?, budget_subject = ?, procurement_type = ?, procurement_method = ?,
-        approval_date = ?, decision_date = ?, completion_date = ?, supplier_name = ?,
-        deal_amount = ?, has_contract = ?, contract_id = ?, contract_no_manual = ?, remark = ?
-       WHERE id = ?`,
-      [
-        String(b.procurement_no || '').trim(),
-        String(b.project_name || '').trim(),
-        b.project_type || '服务类项目',
-        b.cost_department || '',
-        Number(b.budget_amount || 0),
-        b.budget_subject || '',
-        b.procurement_type || '小额零星采购',
-        b.procurement_method || '',
-        normalizeSmartDate(b.approval_date),
-        normalizeSmartDate(b.decision_date),
-        normalizeSmartDate(b.completion_date),
-        b.supplier_name || '',
-        Number(b.deal_amount || 0),
-        hasContract,
-        contractId,
-        b.contract_no_manual || '',
-        b.remark || '',
-        id
-      ]
-    );
-
-    await dbRun('UPDATE contracts SET procurement_id = NULL WHERE procurement_id = ? AND id != ?', [id, contractId || 0]);
-    if (contractId) {
-      await dbRun('UPDATE contracts SET procurement_id = ? WHERE id = ?', [id, contractId]);
-    }
-
-    await storeProcurementUploadedFiles(id, req.files || []);
-    await recomputeAllProcurementSeqAndFiles();
-
-    res.json({ success: true, id });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.post('/api/procurements/:id/reorder', async (req, res) => {
-  try {
-    const id = Number(req.params.id);
-    await reorderEntitySequence('procurements', id, req.body.target_seq);
-    const updated = await dbGet('SELECT seq_no FROM procurements WHERE id = ?', [id]);
-    res.json({ success: true, seq_no: updated?.seq_no });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.delete('/api/procurements/:id', async (req, res) => {
-  const id = Number(req.params.id);
-  const pFiles = await dbAll('SELECT * FROM procurement_files WHERE procurement_id = ?', [id]);
-  const dirs = new Set();
-  for (const pf of pFiles) {
-    const abs = path.join(uploadDir, pf.file_path);
-    dirs.add(path.dirname(abs));
-    safeUnlink(abs);
-  }
-  dirs.forEach((d) => safeRmdirIfEmpty(d));
-
-  await dbRun('UPDATE contracts SET procurement_id = NULL WHERE procurement_id = ?', [id]);
-  await dbRun('DELETE FROM procurement_files WHERE procurement_id = ?', [id]);
-  await dbRun('DELETE FROM procurements WHERE id = ?', [id]);
-  await recomputeAllProcurementSeqAndFiles();
-
-  res.json({ success: true });
-});
-
-app.post('/api/procurements/:id/files', upload.array('procurement_files', 30), async (req, res) => {
-  try {
-    const id = Number(req.params.id);
-    await storeProcurementUploadedFiles(id, req.files || []);
-    const files = await dbAll('SELECT * FROM procurement_files WHERE procurement_id = ? ORDER BY id ASC', [id]);
-    res.json({ success: true, files });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.delete('/api/procurements/:id/files/:fileId', async (req, res) => {
-  const pf = await dbGet('SELECT * FROM procurement_files WHERE id = ? AND procurement_id = ?', [req.params.fileId, req.params.id]);
-  if (pf) {
-    const abs = path.join(uploadDir, pf.file_path);
-    safeUnlink(abs);
-    safeRmdirIfEmpty(path.dirname(abs));
-    await dbRun('DELETE FROM procurement_files WHERE id = ?', [pf.id]);
-  }
-  res.json({ success: true });
-});
-
-app.post('/api/procurements/:id/unbind-contract', async (req, res) => {
-  const id = Number(req.params.id);
-  await dbRun('UPDATE contracts SET procurement_id = NULL WHERE procurement_id = ?', [id]);
-  await dbRun("UPDATE procurements SET contract_id = NULL, has_contract = '否', contract_no_manual = '' WHERE id = ?", [id]);
-  res.json({ success: true });
-});
-
-// ==================== 10. Excel 专业样式导出引擎 ====================
+// ==================== 8. Excel 专业样式导出引擎与路由（必须注册在 /:id 动态路由之前，防止路由遮蔽） ====================
 const BORDER_THIN = {
   top: { style: 'thin', color: { rgb: 'CBD5E1' } },
   bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
@@ -2197,6 +1693,510 @@ app.get('/api/export/combined', async (req, res) => {
   } catch (err) {
     res.status(500).send('导出失败: ' + err.message);
   }
+});
+
+// ==================== 9. 合同 CRUD 与附件、调序、续期状态管理 API ====================
+app.get('/api/contracts', async (req, res) => {
+  try {
+    const data = await queryFilteredContracts(req.query);
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.get('/api/contracts/:id', async (req, res) => {
+  const row = await dbGet('SELECT * FROM contracts WHERE id = ?', [req.params.id]);
+  if (!row) return res.status(404).json({ success: false, message: '合同不存在' });
+  res.json({ success: true, data: await hydrateContractRow(row) });
+});
+
+const contractUploadMiddleware = upload.fields([
+  { name: 'attachment', maxCount: 1 },
+  { name: 'related_files', maxCount: 30 }
+]);
+
+async function storeContractUploadedFiles(contractId, filesObj) {
+  const row = await dbGet('SELECT * FROM contracts WHERE id = ?', [contractId]);
+  if (!row) return;
+  const baseName = buildContractFolderBase(row.seq_no || 'TEMP', row.contract_no, row.contract_name);
+
+  if (filesObj?.attachment?.[0]) {
+    const f = filesObj.attachment[0];
+    if (row.attachment_path) safeUnlink(path.join(uploadDir, row.attachment_path));
+    const ext = path.extname(decodeFilename(f.originalname)) || '.pdf';
+    const newRel = `${baseName}${ext}`;
+    fs.renameSync(f.path, path.join(uploadDir, newRel));
+    await dbRun('UPDATE contracts SET attachment_path = ? WHERE id = ?', [newRel, contractId]);
+  }
+
+  if (filesObj?.related_files?.length > 0) {
+    const folderRel = `related/${baseName}_其他合同附件`;
+    const folderAbs = path.join(uploadDir, folderRel);
+    if (!fs.existsSync(folderAbs)) fs.mkdirSync(folderAbs, { recursive: true });
+
+    for (const rf of filesObj.related_files) {
+      const origName = sanitizeFilePart(decodeFilename(rf.originalname));
+      let destName = origName;
+      if (fs.existsSync(path.join(folderAbs, destName))) {
+        const ext = path.extname(origName);
+        const stem = path.basename(origName, ext);
+        destName = `${stem}_${Date.now().toString().slice(-4)}${ext}`;
+      }
+      const relPath = `${folderRel}/${destName}`;
+      fs.renameSync(rf.path, path.join(uploadDir, relPath));
+      await dbRun(
+        'INSERT INTO contract_related_files (contract_id, file_path, file_original_name) VALUES (?, ?, ?)',
+        [contractId, relPath, origName]
+      );
+    }
+  }
+}
+
+async function syncBidirectionalContractProcurement(contractId, contractNo, newProcId) {
+  await dbRun(
+    'UPDATE procurements SET contract_id = NULL WHERE contract_id = ? AND id != ?',
+    [contractId, newProcId || 0]
+  );
+  if (newProcId) {
+    await dbRun('UPDATE contracts SET procurement_id = NULL WHERE procurement_id = ? AND id != ?', [newProcId, contractId]);
+    await dbRun(
+      "UPDATE procurements SET contract_id = ?, has_contract = '是', contract_no_manual = ? WHERE id = ?",
+      [contractId, contractNo, newProcId]
+    );
+  }
+}
+
+app.post('/api/contracts', contractUploadMiddleware, async (req, res) => {
+  try {
+    const b = req.body;
+    const contractNo = String(b.contract_no || '').trim();
+    const contractName = String(b.contract_name || '').trim();
+    if (!contractNo || !contractName) {
+      return res.status(400).json({ success: false, message: '合同编号与合同名称不能为空' });
+    }
+
+    const signDate = normalizeSmartDate(b.sign_date);
+    const startDate = normalizeSmartDate(b.start_date);
+    const expiryDate = normalizeSmartDate(b.expiry_date);
+    const counterparties = normalizeCounterpartiesArray(b.counterparties_json);
+    const procId = b.procurement_id ? Number(b.procurement_id) : null;
+
+    let status = String(b.status || '生效中').trim();
+    const today = getLocalTodayStr();
+    const { activeLabel, expiredLabel } = await getDynamicStatusPairFromPresets();
+    if (expiryDate && expiryDate < today && /生效|履行|执行|正常|进行/.test(status)) {
+      status = expiredLabel;
+    } else if (expiryDate && expiryDate >= today && /到期|过期|期满|超期|逾期/.test(status)) {
+      status = activeLabel;
+    }
+
+    const needRenewal = Number(b.need_renewal) === 1 ? 1 : 0;
+    const renewalStatus = needRenewal
+      ? (b.renewal_status === '已续期/另签' ? '已续期/另签' : '待续期/另签')
+      : '无';
+
+    const insertRes = await dbRun(
+      `INSERT INTO contracts (
+        contract_no, contract_name, contract_type, our_entity,
+        sign_date, start_date, expiry_date, status,
+        need_renewal, renewal_status,
+        procurement_id, remark, counterparties_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        contractNo,
+        contractName,
+        b.contract_type || '采购',
+        b.our_entity || 'ABC公司',
+        signDate,
+        startDate,
+        expiryDate,
+        status,
+        needRenewal,
+        renewalStatus,
+        procId,
+        String(b.remark || '').trim(),
+        JSON.stringify(counterparties)
+      ]
+    );
+
+    const newId = insertRes.lastID;
+    await syncBidirectionalContractProcurement(newId, contractNo, procId);
+    await storeContractUploadedFiles(newId, req.files);
+    await recomputeAllContractSeqAndFiles();
+
+    res.json({ success: true, id: newId });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.put('/api/contracts/:id', contractUploadMiddleware, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = await dbGet('SELECT * FROM contracts WHERE id = ?', [id]);
+    if (!existing) return res.status(404).json({ success: false, message: '合同不存在' });
+
+    const b = req.body;
+    const contractNo = String(b.contract_no || '').trim();
+    const contractName = String(b.contract_name || '').trim();
+    const signDate = normalizeSmartDate(b.sign_date);
+    const startDate = normalizeSmartDate(b.start_date);
+    const expiryDate = normalizeSmartDate(b.expiry_date);
+    const counterparties = normalizeCounterpartiesArray(b.counterparties_json);
+    const procId = b.procurement_id ? Number(b.procurement_id) : null;
+
+    let status = String(b.status || existing.status).trim();
+    const today = getLocalTodayStr();
+    const { activeLabel, expiredLabel } = await getDynamicStatusPairFromPresets();
+    if (expiryDate && expiryDate < today && /生效|履行|执行|正常|进行/.test(status)) {
+      status = expiredLabel;
+    } else if (expiryDate && expiryDate >= today && /到期|过期|期满|超期|逾期/.test(status)) {
+      status = activeLabel;
+    }
+
+    const needRenewal = b.need_renewal !== undefined ? (Number(b.need_renewal) === 1 ? 1 : 0) : Number(existing.need_renewal || 0);
+    const renewalStatus = needRenewal
+      ? (b.renewal_status === '已续期/另签' ? '已续期/另签' : '待续期/另签')
+      : '无';
+
+    await dbRun(
+      `UPDATE contracts SET
+        contract_no = ?, contract_name = ?, contract_type = ?, our_entity = ?,
+        sign_date = ?, start_date = ?, expiry_date = ?, status = ?,
+        need_renewal = ?, renewal_status = ?,
+        procurement_id = ?, remark = ?, counterparties_json = ?
+       WHERE id = ?`,
+      [
+        contractNo,
+        contractName,
+        b.contract_type || '采购',
+        b.our_entity || 'ABC公司',
+        signDate,
+        startDate,
+        expiryDate,
+        status,
+        needRenewal,
+        renewalStatus,
+        procId,
+        String(b.remark ?? existing.remark ?? '').trim(),
+        JSON.stringify(counterparties),
+        id
+      ]
+    );
+
+    await syncBidirectionalContractProcurement(id, contractNo, procId);
+    await storeContractUploadedFiles(id, req.files);
+    await recomputeAllContractSeqAndFiles();
+
+    res.json({ success: true, id });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/contracts/:id/reorder', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    await reorderEntitySequence('contracts', id, req.body.target_seq);
+    const updated = await dbGet('SELECT seq_no FROM contracts WHERE id = ?', [id]);
+    res.json({ success: true, seq_no: updated?.seq_no });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/contracts/:id/renewal', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const row = await dbGet('SELECT * FROM contracts WHERE id = ?', [id]);
+    if (!row) return res.status(404).json({ success: false, message: '合同不存在' });
+
+    const needRenewal = req.body.need_renewal !== undefined ? (Number(req.body.need_renewal) === 1 ? 1 : 0) : Number(row.need_renewal || 0);
+    const renewalStatus = needRenewal
+      ? (req.body.renewal_status === '已续期/另签' ? '已续期/另签' : '待续期/另签')
+      : '无';
+
+    await dbRun('UPDATE contracts SET need_renewal = ?, renewal_status = ? WHERE id = ?', [needRenewal, renewalStatus, id]);
+    res.json({ success: true, need_renewal: needRenewal, renewal_status: renewalStatus });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.delete('/api/contracts/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const row = await dbGet('SELECT * FROM contracts WHERE id = ?', [id]);
+  if (!row) return res.status(404).json({ success: false, message: '合同不存在' });
+
+  if (row.attachment_path) safeUnlink(path.join(uploadDir, row.attachment_path));
+  const relFiles = await dbAll('SELECT * FROM contract_related_files WHERE contract_id = ?', [id]);
+  const dirs = new Set();
+  for (const rf of relFiles) {
+    const abs = path.join(uploadDir, rf.file_path);
+    dirs.add(path.dirname(abs));
+    safeUnlink(abs);
+  }
+  dirs.forEach((d) => safeRmdirIfEmpty(d));
+
+  await dbRun('UPDATE procurements SET contract_id = NULL WHERE contract_id = ?', [id]);
+  await dbRun('DELETE FROM contract_related_files WHERE contract_id = ?', [id]);
+  await dbRun('DELETE FROM contracts WHERE id = ?', [id]);
+  await recomputeAllContractSeqAndFiles();
+
+  res.json({ success: true });
+});
+
+app.post('/api/contracts/:id/attachment', upload.single('attachment'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!req.file) return res.status(400).json({ success: false, message: '未选择文件' });
+    await storeContractUploadedFiles(id, { attachment: [req.file] });
+    const updated = await dbGet('SELECT attachment_path FROM contracts WHERE id = ?', [id]);
+    res.json({ success: true, attachment_path: updated.attachment_path });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/contracts/:id/related-files', upload.array('related_files', 30), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    await storeContractUploadedFiles(id, { related_files: req.files || [] });
+    const list = await dbAll('SELECT * FROM contract_related_files WHERE contract_id = ? ORDER BY id ASC', [id]);
+    res.json({ success: true, related_files: list });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.delete('/api/contracts/:id/related-files/:fileId', async (req, res) => {
+  const rf = await dbGet('SELECT * FROM contract_related_files WHERE id = ? AND contract_id = ?', [req.params.fileId, req.params.id]);
+  if (rf) {
+    const abs = path.join(uploadDir, rf.file_path);
+    safeUnlink(abs);
+    safeRmdirIfEmpty(path.dirname(abs));
+    await dbRun('DELETE FROM contract_related_files WHERE id = ?', [rf.id]);
+  }
+  res.json({ success: true });
+});
+
+app.post('/api/contracts/:id/unbind-procurement', async (req, res) => {
+  const id = Number(req.params.id);
+  const row = await dbGet('SELECT * FROM contracts WHERE id = ?', [id]);
+  if (row && row.procurement_id) {
+    await dbRun("UPDATE procurements SET contract_id = NULL, has_contract = '否', contract_no_manual = '' WHERE id = ?", [row.procurement_id]);
+  }
+  await dbRun('UPDATE contracts SET procurement_id = NULL WHERE id = ?', [id]);
+  await dbRun("UPDATE procurements SET contract_id = NULL, has_contract = '否', contract_no_manual = '' WHERE contract_id = ?", [id]);
+  res.json({ success: true });
+});
+
+// ==================== 10. 采购立项 CRUD 与资料、调序管理 API ====================
+app.get('/api/procurements', async (req, res) => {
+  try {
+    const data = await queryFilteredProcurements(req.query);
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.get('/api/procurements/:id', async (req, res) => {
+  const row = await dbGet('SELECT * FROM procurements WHERE id = ?', [req.params.id]);
+  if (!row) return res.status(404).json({ success: false, message: '采购立项不存在' });
+  res.json({ success: true, data: await hydrateProcurementRow(row) });
+});
+
+async function storeProcurementUploadedFiles(procId, filesArr) {
+  if (!filesArr || filesArr.length === 0) return;
+  const row = await dbGet('SELECT * FROM procurements WHERE id = ?', [procId]);
+  if (!row) return;
+  const folderName = buildProcFolderName(row.seq_no || 'TEMP', row.procurement_no, row.project_name);
+  const folderRel = `procurement/${folderName}`;
+  const folderAbs = path.join(uploadDir, folderRel);
+  if (!fs.existsSync(folderAbs)) fs.mkdirSync(folderAbs, { recursive: true });
+
+  for (const f of filesArr) {
+    const origName = sanitizeFilePart(decodeFilename(f.originalname));
+    let destName = origName;
+    if (fs.existsSync(path.join(folderAbs, destName))) {
+      const ext = path.extname(origName);
+      const stem = path.basename(origName, ext);
+      destName = `${stem}_${Date.now().toString().slice(-4)}${ext}`;
+    }
+    const relPath = `${folderRel}/${destName}`;
+    fs.renameSync(f.path, path.join(uploadDir, relPath));
+    await dbRun(
+      'INSERT INTO procurement_files (procurement_id, file_path, file_original_name) VALUES (?, ?, ?)',
+      [procId, relPath, origName]
+    );
+  }
+}
+
+app.post('/api/procurements', upload.array('procurement_files', 30), async (req, res) => {
+  try {
+    const b = req.body;
+    const procNo = String(b.procurement_no || '').trim();
+    const projName = String(b.project_name || '').trim();
+    if (!procNo || !projName) {
+      return res.status(400).json({ success: false, message: '立项编号与项目名称不能为空' });
+    }
+
+    const contractId = b.contract_id ? Number(b.contract_id) : null;
+    const hasContract = contractId ? '是' : (b.has_contract || '否');
+
+    const insertRes = await dbRun(
+      `INSERT INTO procurements (
+        procurement_no, project_name, project_type, cost_department,
+        budget_amount, budget_subject, procurement_type, procurement_method,
+        approval_date, decision_date, completion_date, supplier_name,
+        deal_amount, has_contract, contract_id, contract_no_manual, remark
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        procNo,
+        projName,
+        b.project_type || '服务类项目',
+        b.cost_department || '',
+        Number(b.budget_amount || 0),
+        b.budget_subject || '',
+        b.procurement_type || '小额零星采购',
+        b.procurement_method || '',
+        normalizeSmartDate(b.approval_date),
+        normalizeSmartDate(b.decision_date),
+        normalizeSmartDate(b.completion_date),
+        b.supplier_name || '',
+        Number(b.deal_amount || 0),
+        hasContract,
+        contractId,
+        b.contract_no_manual || '',
+        b.remark || ''
+      ]
+    );
+
+    const newId = insertRes.lastID;
+    if (contractId) {
+      await dbRun('UPDATE contracts SET procurement_id = ? WHERE id = ?', [newId, contractId]);
+    }
+    await storeProcurementUploadedFiles(newId, req.files || []);
+    await recomputeAllProcurementSeqAndFiles();
+
+    res.json({ success: true, id: newId });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.put('/api/procurements/:id', upload.array('procurement_files', 30), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = await dbGet('SELECT * FROM procurements WHERE id = ?', [id]);
+    if (!existing) return res.status(404).json({ success: false, message: '采购立项不存在' });
+
+    const b = req.body;
+    const contractId = b.contract_id ? Number(b.contract_id) : null;
+    const hasContract = contractId ? '是' : (b.has_contract || '否');
+
+    await dbRun(
+      `UPDATE procurements SET
+        procurement_no = ?, project_name = ?, project_type = ?, cost_department = ?,
+        budget_amount = ?, budget_subject = ?, procurement_type = ?, procurement_method = ?,
+        approval_date = ?, decision_date = ?, completion_date = ?, supplier_name = ?,
+        deal_amount = ?, has_contract = ?, contract_id = ?, contract_no_manual = ?, remark = ?
+       WHERE id = ?`,
+      [
+        String(b.procurement_no || '').trim(),
+        String(b.project_name || '').trim(),
+        b.project_type || '服务类项目',
+        b.cost_department || '',
+        Number(b.budget_amount || 0),
+        b.budget_subject || '',
+        b.procurement_type || '小额零星采购',
+        b.procurement_method || '',
+        normalizeSmartDate(b.approval_date),
+        normalizeSmartDate(b.decision_date),
+        normalizeSmartDate(b.completion_date),
+        b.supplier_name || '',
+        Number(b.deal_amount || 0),
+        hasContract,
+        contractId,
+        b.contract_no_manual || '',
+        b.remark || '',
+        id
+      ]
+    );
+
+    await dbRun('UPDATE contracts SET procurement_id = NULL WHERE procurement_id = ? AND id != ?', [id, contractId || 0]);
+    if (contractId) {
+      await dbRun('UPDATE contracts SET procurement_id = ? WHERE id = ?', [id, contractId]);
+    }
+
+    await storeProcurementUploadedFiles(id, req.files || []);
+    await recomputeAllProcurementSeqAndFiles();
+
+    res.json({ success: true, id });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/procurements/:id/reorder', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    await reorderEntitySequence('procurements', id, req.body.target_seq);
+    const updated = await dbGet('SELECT seq_no FROM procurements WHERE id = ?', [id]);
+    res.json({ success: true, seq_no: updated?.seq_no });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.delete('/api/procurements/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const pFiles = await dbAll('SELECT * FROM procurement_files WHERE procurement_id = ?', [id]);
+  const dirs = new Set();
+  for (const pf of pFiles) {
+    const abs = path.join(uploadDir, pf.file_path);
+    dirs.add(path.dirname(abs));
+    safeUnlink(abs);
+  }
+  dirs.forEach((d) => safeRmdirIfEmpty(d));
+
+  await dbRun('UPDATE contracts SET procurement_id = NULL WHERE procurement_id = ?', [id]);
+  await dbRun('DELETE FROM procurement_files WHERE procurement_id = ?', [id]);
+  await dbRun('DELETE FROM procurements WHERE id = ?', [id]);
+  await recomputeAllProcurementSeqAndFiles();
+
+  res.json({ success: true });
+});
+
+app.post('/api/procurements/:id/files', upload.array('procurement_files', 30), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    await storeProcurementUploadedFiles(id, req.files || []);
+    const files = await dbAll('SELECT * FROM procurement_files WHERE procurement_id = ? ORDER BY id ASC', [id]);
+    res.json({ success: true, files });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.delete('/api/procurements/:id/files/:fileId', async (req, res) => {
+  const pf = await dbGet('SELECT * FROM procurement_files WHERE id = ? AND procurement_id = ?', [req.params.fileId, req.params.id]);
+  if (pf) {
+    const abs = path.join(uploadDir, pf.file_path);
+    safeUnlink(abs);
+    safeRmdirIfEmpty(path.dirname(abs));
+    await dbRun('DELETE FROM procurement_files WHERE id = ?', [pf.id]);
+  }
+  res.json({ success: true });
+});
+
+app.post('/api/procurements/:id/unbind-contract', async (req, res) => {
+  const id = Number(req.params.id);
+  await dbRun('UPDATE contracts SET procurement_id = NULL WHERE procurement_id = ?', [id]);
+  await dbRun("UPDATE procurements SET contract_id = NULL, has_contract = '否', contract_no_manual = '' WHERE id = ?", [id]);
+  res.json({ success: true });
 });
 
 // ==================== 11. 服务启动与优雅退出封装 ====================
