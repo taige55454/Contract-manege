@@ -1986,13 +1986,15 @@ function updateUnbindBtnVisibilityInProcForm() {
   }
 }
 
+/**
+ * 采购立项编辑弹窗内点击“解除绑定”：
+ * 仅清空已绑定的合同下拉与合同编号，保留“是否签合同（p_has_contract）”原有状态不变
+ */
 function clearLinkedContractInProcForm() {
   const sel = document.getElementById('p_contract_id');
   const manual = document.getElementById('p_contract_no_manual');
-  const hasC = document.getElementById('p_has_contract');
   if (sel) sel.value = '';
   if (manual) manual.value = '';
-  if (hasC) hasC.value = '否';
   updateUnbindBtnVisibilityInProcForm();
 }
 
