@@ -428,9 +428,6 @@ async function ensureColumns(tableName, colsMap) {
   }
 }
 
-/**
- * 辅助函数：从旧行记录中按多个候选字段名取值
- */
 function pickFirstVal(obj, keys, fallback = '') {
   if (!obj) return fallback;
   for (const k of keys) {
@@ -441,14 +438,6 @@ function pickFirstVal(obj, keys, fallback = '') {
   return fallback;
 }
 
-/**
- * 智能异构数据库表结构迁移引擎：
- * 解决旧版 database.sqlite 与新版 contracts.db 表名、字段名不一致的问题！
- * 1. 自动扫描当前库以及同目录下 database.sqlite 中的所有表名；
- * 2. 若发现旧采购表（如 procurement_projects / procurement_items / projects 等），自动通过字段别名映射导入 procurements；
- * 3. 若发现旧采购附件表（如 procurement_project_files / project_files 等），自动导入 procurement_files；
- * 4. 若发现旧版合同对方单位子表（如 counterparties / contract_parties 等）或扁平字段，自动合成 counterparties_json！
- */
 async function migrateAllLegacySchemasAndData() {
   if (process.env.DB_PATH) return;
 
@@ -458,7 +447,6 @@ async function migrateAllLegacySchemasAndData() {
     const tableNames = tablesRows.map((t) => t.name);
     const tableSet = new Set(tableNames);
 
-    // A. 迁移设置表 (settings / system_settings / app_settings)
     const oldSettingsTables = tableNames.filter((n) => /^(app_settings|settings|system_settings|config)$/i.test(n));
     for (const stTbl of oldSettingsTables) {
       if (!schemaPrefix && stTbl === 'app_settings') continue;
@@ -474,7 +462,6 @@ async function migrateAllLegacySchemasAndData() {
       } catch (e) {}
     }
 
-    // B. 迁移合同主表（当当前 contracts 表为空时，从 legacy_db.contracts 迁移）
     const curContractCountRow = await dbGet('SELECT COUNT(*) AS cnt FROM contracts');
     if (Number(curContractCountRow?.cnt || 0) === 0 && tableSet.has('contracts') && schemaPrefix) {
       const oldContracts = await dbAll(`SELECT * FROM ${pfx}contracts ORDER BY id ASC`);
@@ -544,7 +531,6 @@ async function migrateAllLegacySchemasAndData() {
       }
     }
 
-    // C. 检查是否有旧版独立乙方表 (counterparties / contract_counterparties / contract_parties)
     const partyTables = tableNames.filter((n) => /^(counterparties|contract_counterparties|contract_parties|parties)$/i.test(n));
     for (const ptTbl of partyTables) {
       try {
@@ -570,7 +556,6 @@ async function migrateAllLegacySchemasAndData() {
       } catch (e) {}
     }
 
-    // D. 检查合同如果在旧版使用了单行扁平字段，但 counterparties_json 为空，则自动补齐
     const allContractsNow = await dbAll('SELECT * FROM contracts');
     for (const c of allContractsNow) {
       let arr = [];
@@ -597,7 +582,6 @@ async function migrateAllLegacySchemasAndData() {
       }
     }
 
-    // E. 迁移合同其他附件表 (contract_related_files / contract_files / related_files / attachments)
     const curRelFilesCount = await dbGet('SELECT COUNT(*) AS cnt FROM contract_related_files');
     if (Number(curRelFilesCount?.cnt || 0) === 0) {
       const relTables = tableNames.filter((n) => /^(contract_related_files|contract_files|related_files|contract_attachments)$/i.test(n));
@@ -620,7 +604,6 @@ async function migrateAllLegacySchemasAndData() {
       }
     }
 
-    // F. 【核心】扫描并恢复采购项目立项表！
     const curProcCountRow = await dbGet('SELECT COUNT(*) AS cnt FROM procurements');
     if (Number(curProcCountRow?.cnt || 0) === 0) {
       const candidateProcTables = tableNames.filter((n) => {
@@ -773,7 +756,6 @@ async function migrateAllLegacySchemasAndData() {
       }
     }
 
-    // G. 扫描并恢复采购立项附件子表
     const curProcFilesCount = await dbGet('SELECT COUNT(*) AS cnt FROM procurement_files');
     if (Number(curProcFilesCount?.cnt || 0) === 0) {
       const candidateProcFileTables = tableNames.filter((n) => {
@@ -803,11 +785,8 @@ async function migrateAllLegacySchemasAndData() {
 
   try {
     await dbRun('PRAGMA foreign_keys = OFF');
-
-    // 第 1 步：先扫描当前数据库文件内部是否有旧名字的表
     await migrateFromSchema('');
 
-    // 第 2 步：若 contracts 或 procurements 仍为空，继续扫描同目录及项目根目录下的 database.sqlite
     const cCnt = Number((await dbGet('SELECT COUNT(*) AS cnt FROM contracts'))?.cnt || 0);
     const pCnt = Number((await dbGet('SELECT COUNT(*) AS cnt FROM procurements'))?.cnt || 0);
 
@@ -960,7 +939,6 @@ async function initDatabase() {
   await dbRun('CREATE INDEX IF NOT EXISTS idx_proc_files_pid ON procurement_files(procurement_id)');
   await dbRun('CREATE INDEX IF NOT EXISTS idx_proc_cid ON procurements(contract_id)');
 
-  // 执行跨版本表结构与历史数据全自动迁移
   await migrateAllLegacySchemasAndData();
 
   const defaultEntity = await getSetting('our_entity', null);
@@ -1772,6 +1750,27 @@ function extractProcColValuesServer(row, col) {
   return [String(row[col] ?? '').trim() || '-'];
 }
 
+/**
+ * 服务端表头列筛选匹配函数：同时支持【多选数组】与【单选字符串】
+ */
+function matchServerColFilter(rowVals, filterVal) {
+  const normalizedVals = (rowVals && rowVals.length > 0)
+    ? rowVals.map((v) => String(v || '').trim() || '-')
+    : ['-'];
+
+  if (Array.isArray(filterVal)) {
+    if (filterVal.length === 0) return true;
+    return filterVal.some((fv) => {
+      const target = String(fv || '').trim();
+      return normalizedVals.some((rv) => rv === target || rv.toLowerCase().includes(target.toLowerCase()));
+    });
+  }
+
+  const target = String(filterVal || '').trim();
+  if (!target) return true;
+  return normalizedVals.some((rv) => rv === target || rv.toLowerCase().includes(target.toLowerCase()));
+}
+
 async function queryFilteredContracts(query = {}) {
   await autoRefreshExpiredContractStatuses(false);
   const rows = await dbAll('SELECT * FROM contracts');
@@ -1827,10 +1826,9 @@ async function queryFilteredContracts(query = {}) {
     if (dateTo && (!c[dateField] || c[dateField] > dateTo)) return false;
 
     for (const [col, filterVal] of Object.entries(colFilters || {})) {
-      if (!filterVal) continue;
+      if (!filterVal || (Array.isArray(filterVal) && filterVal.length === 0)) continue;
       const vals = extractContractColValuesServer(c, col);
-      const matched = vals.some((v) => v === filterVal || String(v).toLowerCase().includes(String(filterVal).toLowerCase()));
-      if (!matched) return false;
+      if (!matchServerColFilter(vals, filterVal)) return false;
     }
 
     return true;
@@ -1901,10 +1899,9 @@ async function queryFilteredProcurements(query = {}) {
     if (hasContract && p.has_contract !== hasContract) return false;
 
     for (const [col, filterVal] of Object.entries(colFilters || {})) {
-      if (!filterVal) continue;
+      if (!filterVal || (Array.isArray(filterVal) && filterVal.length === 0)) continue;
       const vals = extractProcColValuesServer(p, col);
-      const matched = vals.some((v) => v === filterVal || String(v).toLowerCase().includes(String(filterVal).toLowerCase()));
-      if (!matched) return false;
+      if (!matchServerColFilter(vals, filterVal)) return false;
     }
 
     return true;
