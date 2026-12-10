@@ -237,8 +237,8 @@ function getFutureDateStr(offsetDays) {
     const c1Detail = (await requestJson(baseUrl, 'GET', `/api/contracts/${cId1}`)).data.data;
     assert.strictEqual(c1Detail.counterparties[0].tax_rate, '13%');
     assert.strictEqual(c1Detail.counterparties[0].amount_excl_tax, 100000);
-    assert.strictEqual(c1Detail.counterparties.tax_rate, '*6%、13%');
-    assert.strictEqual(c1Detail.counterparties.amount_excl_tax, 0);
+    assert.strictEqual(c1Detail.counterparties[1].tax_rate, '*6%、13%');
+    assert.strictEqual(c1Detail.counterparties[1].amount_excl_tax, 0);
     console.log('✅ [6/27 通过] 一合同多乙方、智能多税率与不含税价自动推算验证成功');
 
     // 验证 5 月份录了 001 后，5 月下一份是 002，而 12 月份没录过则精准从 001 开始！
@@ -288,7 +288,7 @@ function getFutureDateStr(offsetDays) {
     const wsFiltered = wbFiltered.Sheets['合同台账'];
     const aoaFiltered = XLSX.utils.sheet_to_json(wsFiltered, { header: 1 });
     assert.strictEqual(aoaFiltered.length, 3);
-    assert.strictEqual(aoaFiltered, 'HT-CG-202605002');
+    assert.strictEqual(aoaFiltered[2][1], 'HT-CG-202605002');
     console.log('✅ [8/27 通过] 表头字段筛选 & 排序与【导出当前筛选 Excel】100% 同步生效验证成功');
 
     // 9. 切换合同续期状态为【已续期/另签】
@@ -311,7 +311,7 @@ function getFutureDateStr(offsetDays) {
       { field: 'related_files', filename: '新增附件2.pdf', content: 'REL_2' }
     ]);
     assert.strictEqual(addRel.data.related_files.length, 2);
-    const delFileId = addRel.data.related_files.id;
+    const delFileId = addRel.data.related_files[1].id;
     await requestJson(baseUrl, 'DELETE', `/api/contracts/${cId1}/related-files/${delFileId}`);
     console.log('✅ [11/27 通过] 详情页在线预览下载、补传资料与单文件独立删除验证成功');
 
