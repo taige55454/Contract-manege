@@ -19,7 +19,8 @@ const tempUploadDir = path.resolve(uploadDir, '_temp');
 
 /**
  * 智能解析数据库路径：
- * 若仅存在 database.sqlite，则先复制一份为 contracts.db 再进行表结构升级与映射迁移，保留原文件不动作为安全备份
+ * 1. 若仅存在 database.sqlite，则先复制一份为 contracts.db 再进行表结构升级与映射迁移，保留原文件不动作为安全备份；
+ * 2. 若同时存在 database.sqlite 和刚生成的空白 contracts.db（<= 36KB 且无 WAL 写入），自动用旧库覆盖以便统一迁移。
  */
 function resolveSmartDatabasePath() {
   if (process.env.DB_PATH) return path.resolve(process.env.DB_PATH);
@@ -31,9 +32,24 @@ function resolveSmartDatabasePath() {
   if (hasLegacy && !hasModern) {
     try {
       fs.copyFileSync(legacyPath, modernPath);
+      console.log('✅ 已自动将旧版 database.sqlite 复制升级为 contracts.db');
     } catch (e) {
       return legacyPath;
     }
+  } else if (hasLegacy && hasModern) {
+    try {
+      const legacySize = fs.statSync(legacyPath).size;
+      const modernSize = fs.statSync(modernPath).size;
+      const walPath = `${modernPath}-wal`;
+      const shmPath = `${modernPath}-shm`;
+      if (legacySize > 0 && modernSize <= 36864 && legacySize > modernSize) {
+        if (!fs.existsSync(walPath) || fs.statSync(walPath).size === 0) {
+          fs.copyFileSync(legacyPath, modernPath);
+          if (fs.existsSync(shmPath)) try { fs.unlinkSync(shmPath); } catch (e) {}
+          if (fs.existsSync(walPath)) try { fs.unlinkSync(walPath); } catch (e) {}
+        }
+      }
+    } catch (e) {}
   }
   return modernPath;
 }
@@ -413,7 +429,7 @@ async function ensureColumns(tableName, colsMap) {
 }
 
 /**
- * 辅助函数：从旧行记录中按多个候选字段名取值
+ * 辅助函数：从旧行记录中按多个候选字段名依次取值
  */
 function pickFirstVal(obj, keys, fallback = '') {
   if (!obj) return fallback;
@@ -427,16 +443,15 @@ function pickFirstVal(obj, keys, fallback = '') {
 
 /**
  * 智能异构数据库表结构迁移引擎：
- * 解决旧版 database.sqlite 与新版 contracts.db 表名、字段名不一致的问题！
+ * 解决旧版 database.sqlite 与新版 contracts.db 表名、字段名不一致的问题：
  * 1. 自动扫描当前库以及同目录下 database.sqlite 中的所有表名；
  * 2. 若发现旧采购表（如 procurement_projects / procurement_items / projects 等），自动通过字段别名映射导入 procurements；
  * 3. 若发现旧采购附件表（如 procurement_project_files / project_files 等），自动导入 procurement_files；
- * 4. 若发现旧版合同对方单位子表（如 counterparties / contract_parties 等）或扁平字段，自动合成 counterparties_json！
+ * 4. 若发现旧版合同对方单位子表（如 counterparties / contract_parties 等）或扁平字段，自动合成 counterparties_json。
  */
 async function migrateAllLegacySchemasAndData() {
   if (process.env.DB_PATH) return;
 
-  // 定义从指定 schema 前缀（如 main 或 legacy_db）迁移数据的核心逻辑
   const migrateFromSchema = async (schemaPrefix) => {
     const pfx = schemaPrefix ? `${schemaPrefix}.` : '';
     const tablesRows = await dbAll(`SELECT name FROM ${pfx}sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`);
@@ -459,7 +474,7 @@ async function migrateAllLegacySchemasAndData() {
       } catch (e) {}
     }
 
-    // B. 迁移合同主表（当当前 contracts 表为空时，从 legacy_db.contracts 迁移）
+    // B. 迁移合同主表（当当前 contracts 表为空时，从外部旧库 contracts 迁移）
     const curContractCountRow = await dbGet('SELECT COUNT(*) AS cnt FROM contracts');
     if (Number(curContractCountRow?.cnt || 0) === 0 && tableSet.has('contracts') && schemaPrefix) {
       const oldContracts = await dbAll(`SELECT * FROM ${pfx}contracts ORDER BY id ASC`);
@@ -469,7 +484,6 @@ async function migrateAllLegacySchemasAndData() {
         let cpJson = pickFirstVal(oc, ['counterparties_json', 'counterparties', 'parties_json'], '[]');
         if (typeof cpJson !== 'string') cpJson = JSON.stringify(cpJson);
 
-        // 如果旧合同表是单乙方扁平字段（如 party_b / company_name / amount 直接在 contracts 表上）
         if (!cpJson || cpJson === '[]') {
           const flatCompany = pickFirstVal(oc, ['company_name', 'counterparty', 'party_b', 'supplier_name', 'vendor'], '');
           const flatAmount = Number(pickFirstVal(oc, ['amount', 'contract_amount', 'total_amount'], 0));
@@ -583,7 +597,7 @@ async function migrateAllLegacySchemasAndData() {
       }
     }
 
-    // E. 迁移合同其他附件表 (contract_related_files / contract_files / related_files / attachments)
+    // E. 迁移合同其他附件表 (contract_related_files / contract_files / related_files / contract_attachments)
     const curRelFilesCount = await dbGet('SELECT COUNT(*) AS cnt FROM contract_related_files');
     if (Number(curRelFilesCount?.cnt || 0) === 0) {
       const relTables = tableNames.filter((n) => /^(contract_related_files|contract_files|related_files|contract_attachments)$/i.test(n));
@@ -606,8 +620,7 @@ async function migrateAllLegacySchemasAndData() {
       }
     }
 
-    // F. 【核心】扫描并恢复采购项目立项表！
-    // 支持旧表名：procurement_projects / procurement_items / procurements / projects / purchasing_projects / purchase_projects 等
+    // F. 扫描并恢复采购项目立项表（支持旧表名：procurement_projects / procurement_items / procurements / projects 等）
     const curProcCountRow = await dbGet('SELECT COUNT(*) AS cnt FROM procurements');
     if (Number(curProcCountRow?.cnt || 0) === 0) {
       const candidateProcTables = tableNames.filter((n) => {
@@ -735,7 +748,7 @@ async function migrateAllLegacySchemasAndData() {
               ]
             );
 
-            // 如果旧采购立项行自身带有单文件字段（如 file_path / attachment_path），也自动转入 procurement_files
+            // 若旧采购立项行自身带有单文件或 JSON 附件字段，也自动转入 procurement_files
             const inlineFile = pickFirstVal(op, ['file_path', 'attachment_path', 'attachment', 'files_json'], '');
             if (inlineFile) {
               try {
@@ -792,7 +805,7 @@ async function migrateAllLegacySchemasAndData() {
   try {
     await dbRun('PRAGMA foreign_keys = OFF');
 
-    // 第 1 步：先扫描当前正在使用的数据库文件内部是否有旧名字的表（针对用户已把 database.sqlite 改名为 contracts.db 的情况）
+    // 第 1 步：先扫描当前正在使用的数据库文件内部是否有旧名字的表（针对已把 database.sqlite 改名为 contracts.db 的情况）
     await migrateFromSchema('');
 
     // 第 2 步：如果当前库里的 contracts 或 procurements 仍为空，继续扫描同目录及项目根目录下的 database.sqlite
@@ -1120,15 +1133,15 @@ function extractYearFromRecord(dateStr, noStr, createdAtStr) {
   const d = String(dateStr || '').trim();
   if (/^\d{4}/.test(d)) return d.slice(0, 4);
   const noMatch = String(noStr || '').match(/(20\d{2})/);
-  if (noMatch) return noMatch[1];
+  if (noMatch) return noMatch;
   const cMatch = String(createdAtStr || '').match(/(20\d{2})/);
-  if (cMatch) return cMatch[1];
+  if (cMatch) return cMatch;
   return String(new Date().getFullYear());
 }
 
 function extractTrailingNumber(noStr) {
   const m = String(noStr || '').match(/(\d+)(?!.*\d)/);
-  return m ? parseInt(m[1], 10) : 999999;
+  return m ? parseInt(m, 10) : 999999;
 }
 
 function buildContractFolderBase(seqNo, contractNo, contractName) {
@@ -1323,7 +1336,7 @@ function rCreated(row) {
   return row ? row.created_at : '';
 }
 
-// ==================== 6. 系统设置 API ====================
+// ==================== 6. 系统设置与智能编号生成 API ====================
 let lastExpiryCheckDate = '';
 
 app.get('/api/settings/our-entity', async (req, res) => {
@@ -1409,6 +1422,12 @@ function formatDateSegment(dateStr, formatType) {
   }
 }
 
+/**
+ * 智能生成下一个合同/立项编号：
+ * - 当配置了 prefix / mid / datePart（如 HT-ABC-202612）时，严格匹配当前周期前缀 headStr，
+ *   确保进入新月份（如 12 月）或新日期未录过数据时，严格从 001 开始编号！
+ * - 仅当无任何前缀与日期段（纯数字流水）时，才按末尾数字顺延。
+ */
 async function generateNextFormattedNo(tableName, noCol, dateCol, rule, targetDateStr, customMid) {
   const dateNorm = normalizeSmartDate(targetDateStr) || getLocalTodayStr();
   const year = dateNorm.slice(0, 4);
@@ -1436,19 +1455,29 @@ async function generateNextFormattedNo(tableName, noCol, dateCol, rule, targetDa
   for (const r of allRows) {
     const recYear = extractYearFromRecord(r.dt, r.no, r.created_at);
     if (rule.reset_yearly && recYear !== year) continue;
-    const noVal = String(r.no || '');
-    if (headStr && noVal.startsWith(headStr)) {
-      const rest = suffix && noVal.endsWith(suffix) ? noVal.slice(headStr.length, -suffix.length) : noVal.slice(headStr.length);
-      const m = rest.match(/^(\d+)/);
-      if (m) {
-        const n = parseInt(m[1], 10);
-        if (n > maxSeq) maxSeq = n;
-        continue;
+
+    const noVal = String(r.no || '').trim();
+    if (!noVal) continue;
+
+    // 1. 若存在前缀或日期段（headStr 非空），严格匹配当前周期前缀，不跨月/跨日误抓历史尾号
+    if (headStr) {
+      if (noVal.startsWith(headStr)) {
+        const rest = suffix && noVal.endsWith(suffix)
+          ? noVal.slice(headStr.length, -suffix.length)
+          : noVal.slice(headStr.length);
+        const m = rest.match(/^(\d+)/);
+        if (m) {
+          const n = parseInt(m, 10);
+          if (!isNaN(n) && n > maxSeq) maxSeq = n;
+        }
       }
+      continue;
     }
+
+    // 2. 仅当没有任何前缀与日期段（headStr 为空，纯数字流水号模式）时，提取末尾数字顺延
     const tailMatch = noVal.match(/(\d+)(?!.*\d)/);
     if (tailMatch) {
-      const tailStr = tailMatch[1];
+      const tailStr = tailMatch;
       const numVal = parseInt(
         tailStr.length > digits + 2 ? tailStr.slice(-digits) : tailStr,
         10
@@ -1936,8 +1965,8 @@ function buildContractWorksheet(contractsList) {
     { s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }
   ];
 
-  const leftMergeCols = [0, 1, 2, 3, 4, 5, 6, 7, 8];
-  const rightMergeCols = [30, 31, 32];
+  const leftMergeCols =;
+  const rightMergeCols =;
 
   let currentRow = 2;
   const rowMeta = [];
@@ -2034,8 +2063,8 @@ function buildContractWorksheet(contractsList) {
 
   const rowsHeights = [{ hpt: 34 }, { hpt: 28 }];
   for (let i = 2; i < aoa.length; i++) {
-    const summaryText = String(aoa[i][9] || '');
-    const remarkText = String(aoa[i][29] || '');
+    const summaryText = String(aoa[i] || '');
+    const remarkText = String(aoa[i] || '');
     const lines = Math.max(
       1,
       summaryText.split('\n').length,
@@ -2056,8 +2085,8 @@ function buildContractWorksheet(contractsList) {
     ws[headRef].s = makeCellStyle({ bold: true, sz: 10, color: '1E293B', fill: 'E2E8F0' });
   }
 
-  const leftAlignCols = new Set([2, 9, 10, 14, 16, 29]);
-  const moneyCols = new Set([18, 19, 23, 26]);
+  const leftAlignCols = new Set();
+  const moneyCols = new Set();
 
   for (let r = 2; r < aoa.length; r++) {
     const meta = rowMeta[r - 2];
@@ -2187,7 +2216,7 @@ function buildProcurementWorksheet(procList) {
     ws[headRef].s = makeCellStyle({ bold: true, sz: 10, color: '1E293B', fill: 'EDE9FE' });
   }
 
-  const procLeftAlignCols = new Set([2, 12, 16]);
+  const procLeftAlignCols = new Set();
 
   for (let r = 2; r < aoa.length; r++) {
     const meta = rowMeta[r - 2];
@@ -2337,9 +2366,13 @@ async function storeContractUploadedFiles(contractId, filesObj) {
   }
 }
 
+/**
+ * 双向同步合同与采购立项关联：
+ * 当解绑或改绑时，仅清空原立项的 contract_id 与自动带入的合同号，保留原立项的 has_contract（是否签合同）状态不变！
+ */
 async function syncBidirectionalContractProcurement(contractId, contractNo, newProcId) {
   await dbRun(
-    'UPDATE procurements SET contract_id = NULL WHERE contract_id = ? AND id != ?',
+    "UPDATE procurements SET contract_id = NULL, contract_no_manual = '' WHERE contract_id = ? AND id != ?",
     [contractId, newProcId || 0]
   );
   if (newProcId) {
@@ -2534,7 +2567,7 @@ app.delete('/api/contracts/:id', async (req, res) => {
   }
   dirs.forEach((d) => safeRmdirIfEmpty(d));
 
-  await dbRun('UPDATE procurements SET contract_id = NULL WHERE contract_id = ?', [id]);
+  await dbRun("UPDATE procurements SET contract_id = NULL, contract_no_manual = '' WHERE contract_id = ?", [id]);
   await dbRun('DELETE FROM contract_related_files WHERE contract_id = ?', [id]);
   await dbRun('DELETE FROM contracts WHERE id = ?', [id]);
   await recomputeAllContractSeqAndFiles();
@@ -2578,14 +2611,17 @@ app.delete('/api/contracts/:id/related-files/:fileId', async (req, res) => {
   res.json({ success: true });
 });
 
+/**
+ * 合同侧解除立项绑定：保留立项原有的 has_contract 状态不变，仅清空关联 ID 与同步合同号
+ */
 app.post('/api/contracts/:id/unbind-procurement', async (req, res) => {
   const id = Number(req.params.id);
   const row = await dbGet('SELECT * FROM contracts WHERE id = ?', [id]);
   if (row && row.procurement_id) {
-    await dbRun("UPDATE procurements SET contract_id = NULL, has_contract = '否', contract_no_manual = '' WHERE id = ?", [row.procurement_id]);
+    await dbRun("UPDATE procurements SET contract_id = NULL, contract_no_manual = '' WHERE id = ?", [row.procurement_id]);
   }
   await dbRun('UPDATE contracts SET procurement_id = NULL WHERE id = ?', [id]);
-  await dbRun("UPDATE procurements SET contract_id = NULL, has_contract = '否', contract_no_manual = '' WHERE contract_id = ?", [id]);
+  await dbRun("UPDATE procurements SET contract_id = NULL, contract_no_manual = '' WHERE contract_id = ?", [id]);
   res.json({ success: true });
 });
 
@@ -2803,10 +2839,13 @@ app.delete('/api/procurements/:id/files/:fileId', async (req, res) => {
   res.json({ success: true });
 });
 
+/**
+ * 采购立项侧解除合同绑定：保留立项原有的 has_contract 状态不变，仅清空关联 ID 与同步合同号
+ */
 app.post('/api/procurements/:id/unbind-contract', async (req, res) => {
   const id = Number(req.params.id);
   await dbRun('UPDATE contracts SET procurement_id = NULL WHERE procurement_id = ?', [id]);
-  await dbRun("UPDATE procurements SET contract_id = NULL, has_contract = '否', contract_no_manual = '' WHERE id = ?", [id]);
+  await dbRun("UPDATE procurements SET contract_id = NULL, contract_no_manual = '' WHERE id = ?", [id]);
   res.json({ success: true });
 });
 
