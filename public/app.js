@@ -1,13 +1,13 @@
 /**
  * 企业合同与采购项目台账管理系统 - 前端交互核心引擎
- * (支持：摘要/备注4行限高带滑块 + 自定义默认打开筛选视图 + 点击序号插队调序 + 30天分级续期标签 + 类Excel表头筛选联动导出)
+ * (支持：类Excel表头多选Checkbox筛选 + 摘要/备注4行限高带滑块 + 自定义默认打开筛选视图 + 点击序号插队调序 + 30天分级续期标签)
  */
 
 let currentTab = 'contract';
 let contractsCache = [];
 let procurementsCache = [];
 
-// 类 Excel 表头列筛选与排序状态
+// 类 Excel 表头列筛选（支持 string 单选词 或 string[] 多选数组）与排序状态
 let contractColFilters = {};
 let procColFilters = {};
 let contractColSort = { col: '', dir: 'asc' };
@@ -348,7 +348,7 @@ function onToggleNeedRenewalCheckbox() {
   }
 }
 
-// ==================== 2. 类 Excel 点击表头字段名直接下拉筛选与排序引擎 ====================
+// ==================== 2. 类 Excel 点击表头字段名直接下拉【多选】筛选与排序引擎 ====================
 function extractContractColValues(row, col) {
   const parties = (row.counterparties && row.counterparties.length > 0) ? row.counterparties : [{}];
   switch (col) {
@@ -383,6 +383,27 @@ function extractProcColValues(row, col) {
   return [String(row[col] ?? '').trim() || '-'];
 }
 
+/**
+ * 判断某一行在指定列的值集合是否命中筛选条件（兼容多选数组与单选关键词）
+ */
+function matchColFilterValue(rowVals, filterVal) {
+  const normalizedVals = (rowVals && rowVals.length > 0)
+    ? rowVals.map(v => String(v || '').trim() || '-')
+    : ['-'];
+
+  if (Array.isArray(filterVal)) {
+    if (filterVal.length === 0) return true;
+    return filterVal.some(fv => {
+      const target = String(fv || '').trim();
+      return normalizedVals.some(rv => rv === target || rv.toLowerCase().includes(target.toLowerCase()));
+    });
+  }
+
+  const target = String(filterVal || '').trim();
+  if (!target) return true;
+  return normalizedVals.some(rv => rv === target || rv.toLowerCase().includes(target.toLowerCase()));
+}
+
 function applyClientHeaderFiltersAndSort(mode, sourceList) {
   const filters = mode === 'contract' ? contractColFilters : procColFilters;
   const sortCfg = mode === 'contract' ? contractColSort : procColSort;
@@ -390,10 +411,9 @@ function applyClientHeaderFiltersAndSort(mode, sourceList) {
 
   let result = (sourceList || []).filter(row => {
     for (const [col, filterVal] of Object.entries(filters)) {
-      if (!filterVal) continue;
+      if (!filterVal || (Array.isArray(filterVal) && filterVal.length === 0)) continue;
       const vals = extractor(row, col);
-      const matched = vals.some(v => v === filterVal || String(v).toLowerCase().includes(String(filterVal).toLowerCase()));
-      if (!matched) return false;
+      if (!matchColFilterValue(vals, filterVal)) return false;
     }
     return true;
   });
@@ -410,16 +430,23 @@ function applyClientHeaderFiltersAndSort(mode, sourceList) {
   return result;
 }
 
+function hasActiveFilterForCol(filtersObj, col) {
+  if (!col || !filtersObj) return false;
+  const v = filtersObj[col];
+  if (Array.isArray(v)) return v.length > 0;
+  return Boolean(v);
+}
+
 function updateHeaderFilterActiveIcons() {
   document.querySelectorAll('#view_contract th.th-filterable').forEach(th => {
     const col = th.getAttribute('data-col');
-    const isFiltered = Boolean(col && contractColFilters[col]);
+    const isFiltered = hasActiveFilterForCol(contractColFilters, col);
     const isSorted = Boolean(col && contractColSort.col === col);
     th.classList.toggle('th-filter-active', isFiltered || isSorted);
   });
   document.querySelectorAll('#view_procurement th.th-filterable').forEach(th => {
     const col = th.getAttribute('data-pcol');
-    const isFiltered = Boolean(col && procColFilters[col]);
+    const isFiltered = hasActiveFilterForCol(procColFilters, col);
     const isSorted = Boolean(col && procColSort.col === col);
     th.classList.toggle('th-filter-active', isFiltered || isSorted);
   });
@@ -438,7 +465,12 @@ function openHeaderFilterMenu(event, mode, col, title) {
   const sourceList = mode === 'contract' ? contractsCache : procurementsCache;
   const filters = mode === 'contract' ? contractColFilters : procColFilters;
   const extractor = mode === 'contract' ? extractContractColValues : extractProcColValues;
-  const currentVal = filters[col] || '';
+  const rawCurrent = filters[col];
+  const selectedSet = new Set(
+    Array.isArray(rawCurrent)
+      ? rawCurrent.map(String)
+      : (rawCurrent ? [String(rawCurrent)] : [])
+  );
 
   const valueCountMap = new Map();
   (sourceList || []).forEach(row => {
@@ -454,49 +486,93 @@ function openHeaderFilterMenu(event, mode, col, title) {
   });
 
   const uniqueValues = Array.from(valueCountMap.keys()).sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+  const kwInit = (!Array.isArray(rawCurrent) && rawCurrent && !valueCountMap.has(rawCurrent)) ? rawCurrent : '';
 
   pop.innerHTML = `
     <div class="col-filter-header">
-      <span>🔽 筛选：${escapeHtml(title)}</span>
+      <span>🔽 多选筛选：${escapeHtml(title)}</span>
       <button type="button" class="close-btn" style="font-size:16px;" onclick="closeHeaderFilterMenu()">&times;</button>
     </div>
     <div class="col-filter-sort-row">
       <button type="button" onclick="applyHeaderColSort('${mode}', '${col}', 'asc')">↑ 升序排列</button>
       <button type="button" onclick="applyHeaderColSort('${mode}', '${col}', 'desc')">↓ 降序排列</button>
     </div>
-    <input type="text" id="col_filter_kw_input" class="col-filter-search" placeholder="输入关键词筛选 ${escapeHtml(title)}..." value="${escapeHtml(currentVal)}" oninput="filterPopoverListItems(this.value)" onkeydown="if(event.key==='Enter'){applyHeaderColFilter('${mode}','${col}',this.value.trim());}" />
-    <div class="col-filter-list" id="col_filter_items_box">
-      <div class="col-filter-item ${!currentVal ? 'active' : ''}" onclick="applyHeaderColFilter('${mode}', '${col}', '')">
-        <span>（全部显示）</span>
-        <span>${(sourceList || []).length}</span>
+    <input type="text" id="col_filter_kw_input" class="col-filter-search" placeholder="搜索 ${escapeHtml(title)} 选项或输入关键词..." value="${escapeHtml(kwInit)}" oninput="filterPopoverListItems(this.value)" onkeydown="if(event.key==='Enter'){confirmHeaderMultiSelectFilter('${mode}','${col}');}" />
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding:0 2px;font-size:12px;">
+      <div style="display:flex;gap:8px;">
+        <a href="javascript:void(0)" style="color:#2563eb;text-decoration:none;font-weight:600;" onclick="toggleAllPopoverCheckboxes(true)">☑️ 全选可见</a>
+        <a href="javascript:void(0)" style="color:#64748b;text-decoration:none;" onclick="toggleAllPopoverCheckboxes(false)">🔲 清空勾选</a>
       </div>
-      ${uniqueValues.map(v => `
-        <div class="col-filter-item ${currentVal === v ? 'active' : ''}" data-item-val="${escapeHtml(v)}" onclick="applyHeaderColFilter('${mode}', '${col}', '${escapeJsStr(v)}')">
-          <span>${escapeHtml(v)}</span>
-          <span style="opacity:0.75;font-size:11px;">${valueCountMap.get(v)}</span>
-        </div>
-      `).join('')}
+      <span id="col_filter_checked_count" style="color:#0f766e;font-weight:600;">已选 ${selectedSet.size} 项</span>
+    </div>
+    <div class="col-filter-list" id="col_filter_items_box">
+      ${uniqueValues.map(v => {
+        const isChecked = selectedSet.has(v);
+        return `
+          <label class="col-filter-item" data-item-val="${escapeHtml(v)}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;margin:0;font-weight:normal;">
+            <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;">
+              <input type="checkbox" class="col-filter-chk" value="${escapeHtml(v)}" ${isChecked ? 'checked' : ''} onchange="updatePopoverCheckedCounter()" style="width:14px;height:14px;margin:0;cursor:pointer;flex-shrink:0;" />
+              <span style="word-break:break-all;">${escapeHtml(v)}</span>
+            </span>
+            <span style="opacity:0.75;font-size:11px;flex-shrink:0;">${valueCountMap.get(v)}</span>
+          </label>
+        `;
+      }).join('')}
     </div>
     <div class="col-filter-footer">
-      <button type="button" class="btn btn-outline btn-sm" onclick="applyHeaderColFilter('${mode}', '${col}', '')">清除此列筛选</button>
-      <button type="button" class="btn btn-primary btn-sm" onclick="applyHeaderColFilter('${mode}', '${col}', document.getElementById('col_filter_kw_input').value.trim())">确定</button>
+      <button type="button" class="btn btn-outline btn-sm" onclick="applyHeaderColFilter('${mode}', '${col}', [])">重置此列</button>
+      <button type="button" class="btn btn-primary btn-sm" onclick="confirmHeaderMultiSelectFilter('${mode}', '${col}')">✅ 确定筛选 (${uniqueValues.length})</button>
     </div>
   `;
 
   pop.classList.remove('hidden');
   const rect = event.currentTarget.getBoundingClientRect();
-  const popWidth = 245;
+  const popWidth = 260;
   let left = rect.left;
   if (left + popWidth > window.innerWidth - 12) {
     left = Math.max(10, window.innerWidth - popWidth - 12);
   }
-  const top = Math.min(rect.bottom + 4, window.innerHeight - 340);
+  const top = Math.min(rect.bottom + 4, window.innerHeight - 360);
   pop.style.left = `${left}px`;
   pop.style.top = `${top}px`;
 
   setTimeout(() => {
     document.getElementById('col_filter_kw_input')?.focus();
   }, 20);
+}
+
+function updatePopoverCheckedCounter() {
+  const checked = document.querySelectorAll('#col_filter_items_box .col-filter-chk:checked').length;
+  const el = document.getElementById('col_filter_checked_count');
+  if (el) el.textContent = `已选 ${checked} 项`;
+}
+
+function toggleAllPopoverCheckboxes(checkedState) {
+  document.querySelectorAll('#col_filter_items_box .col-filter-item[data-item-val]').forEach(rowEl => {
+    if (rowEl.style.display !== 'none') {
+      const chk = rowEl.querySelector('.col-filter-chk');
+      if (chk) chk.checked = Boolean(checkedState);
+    }
+  });
+  updatePopoverCheckedCounter();
+}
+
+function confirmHeaderMultiSelectFilter(mode, col) {
+  const checkedValues = Array.from(document.querySelectorAll('#col_filter_items_box .col-filter-chk:checked'))
+    .map(chk => chk.value)
+    .filter(Boolean);
+
+  if (checkedValues.length > 0) {
+    applyHeaderColFilter(mode, col, checkedValues);
+    return;
+  }
+
+  const kw = (document.getElementById('col_filter_kw_input')?.value || '').trim();
+  if (kw) {
+    applyHeaderColFilter(mode, col, [kw]);
+  } else {
+    applyHeaderColFilter(mode, col, []);
+  }
 }
 
 function filterPopoverListItems(kw) {
@@ -508,12 +584,13 @@ function filterPopoverListItems(kw) {
 }
 
 function applyHeaderColFilter(mode, col, val) {
+  const isEmpty = !val || (Array.isArray(val) && val.length === 0);
   if (mode === 'contract') {
-    if (val) contractColFilters[col] = val;
+    if (!isEmpty) contractColFilters[col] = val;
     else delete contractColFilters[col];
     renderContractLedgerTable(contractsCache);
   } else {
-    if (val) procColFilters[col] = val;
+    if (!isEmpty) procColFilters[col] = val;
     else delete procColFilters[col];
     renderProcurementTable(procurementsCache);
   }
@@ -537,7 +614,7 @@ document.addEventListener('click', () => {
   closeHeaderFilterMenu();
 });
 
-// ==================== 2.5 自定义默认打开筛选视图（支持全字段 + 动态当年） ====================
+// ==================== 2.5 自定义默认打开筛选视图（支持全字段 + 多选列筛选 + 动态当年） ====================
 function updateDefaultFilterButtonsUI() {
   const cBtn = document.getElementById('btn_clear_contract_default');
   if (cBtn) cBtn.classList.toggle('hidden', !savedDefaultContractFilter);
@@ -633,7 +710,7 @@ async function saveCurrentAsDefaultFilter(mode) {
     if (json.success) {
       savedDefaultContractFilter = filterObj;
       updateDefaultFilterButtonsUI();
-      alert('✅ 已将当前筛选组合（含表头列筛选与排序）设为【合同管理台账】打开时的默认视图！');
+      alert('✅ 已将当前筛选组合（含表头多选列筛选与排序）设为【合同管理台账】打开时的默认视图！');
     }
   } else {
     let yearVal = document.getElementById('proc_filter_year')?.value || '';
@@ -664,7 +741,7 @@ async function saveCurrentAsDefaultFilter(mode) {
     if (json.success) {
       savedDefaultProcFilter = filterObj;
       updateDefaultFilterButtonsUI();
-      alert('✅ 已将当前筛选组合（含表头列筛选与排序）设为【采购立项台账】打开时的默认视图！');
+      alert('✅ 已将当前筛选组合（含表头多选列筛选与排序）设为【采购立项台账】打开时的默认视图！');
     }
   }
 }
@@ -2463,7 +2540,7 @@ function closeDetailModal() {
   releasePreviewIframeMemory();
 }
 
-// ==================== 13. Excel 导出动作绑定（直通表头列筛选与列排序） ====================
+// ==================== 13. Excel 导出动作绑定（直通表头多选列筛选与列排序） ====================
 function exportExcel(mode) {
   const params = mode === 'all' ? new URLSearchParams({ mode: 'all' }) : buildContractQueryParams(true);
   window.location.href = withTokenUrl(`/api/export/excel?${params.toString()}`);
