@@ -144,7 +144,7 @@ function formatSmartTaxRate(raw) {
   if (formattedTokens.length > 1 || hasLeadingStar) {
     return '*' + formattedTokens.join('、');
   }
-  return formattedTokens[0];
+  return formattedTokens.at(0);
 }
 
 function calcExclTaxAmount(amount, formattedTax) {
@@ -355,13 +355,15 @@ function initSqliteDriver() {
       const d = await ensureSqlJs();
       d.run(sql, params);
       const idRes = d.exec('SELECT last_insert_rowid() AS id');
-      const lastID = idRes?.[0]?.values?.[0]?.[0] || 0;
+      const firstRes = idRes && idRes.at(0);
+      const firstRow = firstRes && firstRes.values && firstRes.values.at(0);
+      const lastID = (firstRow && firstRow.at(0)) || 0;
       persistSqlJs();
       return { lastID: Number(lastID), changes: 1 };
     };
     dbGet = async (sql, params = []) => {
       const rows = await dbAll(sql, params);
-      return rows[0] || undefined;
+      return rows.at(0) || undefined;
     };
     dbAll = async (sql, params = []) => {
       const d = await ensureSqlJs();
@@ -561,7 +563,8 @@ async function migrateAllLegacySchemasAndData() {
           if (curC) {
             let existingArr = [];
             try { existingArr = JSON.parse(curC.counterparties_json || '[]'); } catch (e) {}
-            const isEmpty = !existingArr.length || (existingArr.length === 1 && !existingArr[0].company_name && !existingArr[0].amount);
+            const firstItem = existingArr.at(0);
+            const isEmpty = !existingArr.length || (existingArr.length === 1 && !firstItem?.company_name && !firstItem?.amount);
             if (isEmpty) {
               await dbRun('UPDATE contracts SET counterparties_json = ? WHERE id = ?', [JSON.stringify(list), Number(cid)]);
             }
@@ -575,7 +578,8 @@ async function migrateAllLegacySchemasAndData() {
     for (const c of allContractsNow) {
       let arr = [];
       try { arr = JSON.parse(c.counterparties_json || '[]'); } catch (e) {}
-      const isBlank = !arr.length || (arr.length === 1 && !arr[0].company_name && !arr[0].amount && !arr[0].summary);
+      const firstParty = arr.at(0);
+      const isBlank = !arr.length || (arr.length === 1 && !firstParty?.company_name && !firstParty?.amount && !firstParty?.summary);
       if (isBlank && (c.company_name || c.party_b || c.counterparty || c.amount)) {
         const patched = [{
           company_name: pickFirstVal(c, ['company_name', 'counterparty', 'party_b', 'supplier_name'], ''),
@@ -1133,15 +1137,15 @@ function extractYearFromRecord(dateStr, noStr, createdAtStr) {
   const d = String(dateStr || '').trim();
   if (/^\d{4}/.test(d)) return d.slice(0, 4);
   const noMatch = String(noStr || '').match(/(20\d{2})/);
-  if (noMatch) return noMatch;
+  if (noMatch) return noMatch.at(1);
   const cMatch = String(createdAtStr || '').match(/(20\d{2})/);
-  if (cMatch) return cMatch;
+  if (cMatch) return cMatch.at(1);
   return String(new Date().getFullYear());
 }
 
 function extractTrailingNumber(noStr) {
   const m = String(noStr || '').match(/(\d+)(?!.*\d)/);
-  return m ? parseInt(m, 10) : 999999;
+  return m ? parseInt(m.at(1), 10) : 999999;
 }
 
 function buildContractFolderBase(seqNo, contractNo, contractName) {
@@ -1467,7 +1471,7 @@ async function generateNextFormattedNo(tableName, noCol, dateCol, rule, targetDa
           : noVal.slice(headStr.length);
         const m = rest.match(/^(\d+)/);
         if (m) {
-          const n = parseInt(m, 10);
+          const n = parseInt(m.at(1), 10);
           if (!isNaN(n) && n > maxSeq) maxSeq = n;
         }
       }
@@ -1477,7 +1481,7 @@ async function generateNextFormattedNo(tableName, noCol, dateCol, rule, targetDa
     // 2. 仅当没有任何前缀与日期段（headStr 为空，纯数字流水号模式）时，提取末尾数字顺延
     const tailMatch = noVal.match(/(\d+)(?!.*\d)/);
     if (tailMatch) {
-      const tailStr = tailMatch;
+      const tailStr = tailMatch.at(1);
       const numVal = parseInt(
         tailStr.length > digits + 2 ? tailStr.slice(-digits) : tailStr,
         10
@@ -1844,8 +1848,8 @@ async function queryFilteredContracts(query = {}) {
 
   if (colSortBy) {
     list.sort((a, b) => {
-      const va = (extractContractColValuesServer(a, colSortBy)[0] || '');
-      const vb = (extractContractColValuesServer(b, colSortBy)[0] || '');
+      const va = (extractContractColValuesServer(a, colSortBy).at(0) || '');
+      const vb = (extractContractColValuesServer(b, colSortBy).at(0) || '');
       return String(va).localeCompare(String(vb), 'zh-CN', { numeric: true }) * colSortDir;
     });
   } else {
@@ -1918,8 +1922,8 @@ async function queryFilteredProcurements(query = {}) {
 
   if (colSortBy) {
     list.sort((a, b) => {
-      const va = (extractProcColValuesServer(a, colSortBy)[0] || '');
-      const vb = (extractProcColValuesServer(b, colSortBy)[0] || '');
+      const va = (extractProcColValuesServer(a, colSortBy).at(0) || '');
+      const vb = (extractProcColValuesServer(b, colSortBy).at(0) || '');
       return String(va).localeCompare(String(vb), 'zh-CN', { numeric: true }) * colSortDir;
     });
   } else {
@@ -1965,8 +1969,8 @@ function buildContractWorksheet(contractsList) {
     { s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }
   ];
 
-  const leftMergeCols =;
-  const rightMergeCols =;
+  const leftMergeCols = Array.from({ length: 9 }, (_, idx) => idx);
+  const rightMergeCols = Array.from({ length: 3 }, (_, idx) => idx + 30);
 
   let currentRow = 2;
   const rowMeta = [];
@@ -1988,14 +1992,16 @@ function buildContractWorksheet(contractsList) {
     let procFolderRel = '';
     if (c.linked_procurement) {
       if (c.linked_procurement.files && c.linked_procurement.files.length > 0) {
-        procFolderRel = path.posix.dirname(`uploads/${c.linked_procurement.files[0].file_path}`.replace(/\\/g, '/'));
+        const firstProcFile = c.linked_procurement.files.at(0);
+        procFolderRel = path.posix.dirname(`uploads/${firstProcFile.file_path}`.replace(/\\/g, '/'));
       } else {
         procFolderRel = `uploads/procurement/${buildProcFolderName(c.linked_procurement.seq_no, c.linked_procurement.procurement_no, c.linked_procurement.project_name)}`;
       }
     }
     let relFolderRel = '';
     if (c.related_files && c.related_files.length > 0) {
-      relFolderRel = path.posix.dirname(`uploads/${c.related_files[0].file_path}`.replace(/\\/g, '/'));
+      const firstRelFile = c.related_files.at(0);
+      relFolderRel = path.posix.dirname(`uploads/${firstRelFile.file_path}`.replace(/\\/g, '/'));
     }
 
     const renewalTag = Number(c.need_renewal) === 1 ? ` [${getContractRenewalTagLabel(c)}]` : '';
@@ -2063,8 +2069,9 @@ function buildContractWorksheet(contractsList) {
 
   const rowsHeights = [{ hpt: 34 }, { hpt: 28 }];
   for (let i = 2; i < aoa.length; i++) {
-    const summaryText = String(aoa[i] || '');
-    const remarkText = String(aoa[i] || '');
+    const rowData = aoa.at(i) || [];
+    const summaryText = String(rowData.at(9) || '');
+    const remarkText = String(rowData.at(29) || '');
     const lines = Math.max(
       1,
       summaryText.split('\n').length,
@@ -2081,15 +2088,15 @@ function buildContractWorksheet(contractsList) {
     ws[titleRef].s = makeCellStyle({ bold: true, sz: 15, color: 'FFFFFF', fill: '1E3A8A' });
 
     const headRef = XLSX.utils.encode_cell({ r: 1, c });
-    if (!ws[headRef]) ws[headRef] = { t: 's', v: headers[c] };
+    if (!ws[headRef]) ws[headRef] = { t: 's', v: headers.at(c) };
     ws[headRef].s = makeCellStyle({ bold: true, sz: 10, color: '1E293B', fill: 'E2E8F0' });
   }
 
-  const leftAlignCols = new Set();
-  const moneyCols = new Set();
+  const leftAlignCols = new Set(Array.of(2, 9, 10, 14, 16, 29));
+  const moneyCols = new Set(Array.of(18, 19, 23, 26));
 
   for (let r = 2; r < aoa.length; r++) {
-    const meta = rowMeta[r - 2];
+    const meta = rowMeta.at(r - 2);
     const bg = meta.isZebra ? 'F8FAFC' : 'FFFFFF';
 
     for (let c = 0; c < headers.length; c++) {
@@ -2156,7 +2163,8 @@ function buildProcurementWorksheet(procList) {
   procList.forEach((p, idx) => {
     let procFolderRel = '';
     if (p.files && p.files.length > 0) {
-      procFolderRel = path.posix.dirname(`uploads/${p.files[0].file_path}`.replace(/\\/g, '/'));
+      const firstFile = p.files.at(0);
+      procFolderRel = path.posix.dirname(`uploads/${firstFile.file_path}`.replace(/\\/g, '/'));
     }
     const contractScanRel = p.linked_contract?.attachment_path
       ? `uploads/${p.linked_contract.attachment_path}`.replace(/\\/g, '/')
@@ -2212,14 +2220,14 @@ function buildProcurementWorksheet(procList) {
     ws[titleRef].s = makeCellStyle({ bold: true, sz: 15, color: 'FFFFFF', fill: '4C1D95' });
 
     const headRef = XLSX.utils.encode_cell({ r: 1, c });
-    if (!ws[headRef]) ws[headRef] = { t: 's', v: headers[c] };
+    if (!ws[headRef]) ws[headRef] = { t: 's', v: headers.at(c) };
     ws[headRef].s = makeCellStyle({ bold: true, sz: 10, color: '1E293B', fill: 'EDE9FE' });
   }
 
-  const procLeftAlignCols = new Set();
+  const procLeftAlignCols = new Set(Array.of(2, 12, 16));
 
   for (let r = 2; r < aoa.length; r++) {
-    const meta = rowMeta[r - 2];
+    const meta = rowMeta.at(r - 2);
     const bg = meta.isZebra ? 'F8FAFC' : 'FFFFFF';
     for (let c = 0; c < headers.length; c++) {
       const ref = XLSX.utils.encode_cell({ r, c });
@@ -2334,8 +2342,8 @@ async function storeContractUploadedFiles(contractId, filesObj) {
   if (!row) return;
   const baseName = buildContractFolderBase(row.seq_no || 'TEMP', row.contract_no, row.contract_name);
 
-  if (filesObj?.attachment?.[0]) {
-    const f = filesObj.attachment[0];
+  if (filesObj?.attachment && filesObj.attachment.length > 0) {
+    const f = filesObj.attachment.at(0);
     if (row.attachment_path) safeUnlink(path.join(uploadDir, row.attachment_path));
     const ext = path.extname(decodeFilename(f.originalname)) || '.pdf';
     const newRel = `${baseName}${ext}`;
