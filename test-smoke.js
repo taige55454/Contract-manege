@@ -247,7 +247,7 @@ function getFutureDateStr(offsetDays) {
     const nextNoDec = await requestJson(baseUrl, 'GET', '/api/contracts/next-no?sign_date=2026-12-10&mid_custom=CG-');
     assert.strictEqual(nextNoDec.data.next_no, 'HT-CG-202612001');
 
-    // 7. 到期日 <=30天【待续期/另签】与 >30天【需续期/另签】分级验证
+    // 7. 到期日 <=30天【待续期/另签】与 >30天【需续期/另签】分级验证 + 多选表头筛选验证
     const expNear = getFutureDateStr(15);
     const c2Create = await uploadMultipart(baseUrl, 'POST', '/api/contracts', {
       contract_no: 'HT-CG-202605002',
@@ -270,26 +270,25 @@ function getFutureDateStr(offsetDays) {
     assert.strictEqual(filterNeed.data.data.length, 1);
     assert.strictEqual(filterNeed.data.data[0].id, cId1);
 
-    const filterPending = await requestJson(
+    const filterMultiType = await requestJson(
       baseUrl,
       'GET',
-      `/api/contracts?col_filters=${encodeURIComponent(JSON.stringify({ expiry_date: '待续期/另签' }))}`
+      `/api/contracts?col_filters=${encodeURIComponent(JSON.stringify({ contract_type: ['采购', '服务'] }))}`
     );
-    assert.strictEqual(filterPending.data.data.length, 1);
-    assert.strictEqual(filterPending.data.data[0].id, cId2);
-    console.log('✅ [7/27 通过] 到期日 >30天【需续期/另签】与 <=30天【待续期/另签】智能分级验证成功');
+    assert.strictEqual(filterMultiType.data.data.length, 2);
+    console.log('✅ [7/27 通过] 到期日分级提醒及表头【多选数组筛选】验证成功');
 
     // 8. 表头筛选与导出当前筛选 Excel 同步验证
     const exportFiltered = await requestBuffer(
       baseUrl,
-      `/api/export/excel?col_filters=${encodeURIComponent(JSON.stringify({ expiry_date: '待续期/另签' }))}`
+      `/api/export/excel?col_filters=${encodeURIComponent(JSON.stringify({ expiry_date: ['待续期/另签'] }))}`
     );
     const wbFiltered = XLSX.read(exportFiltered.buffer, { type: 'buffer' });
     const wsFiltered = wbFiltered.Sheets['合同台账'];
     const aoaFiltered = XLSX.utils.sheet_to_json(wsFiltered, { header: 1 });
     assert.strictEqual(aoaFiltered.length, 3);
     assert.strictEqual(aoaFiltered[2][1], 'HT-CG-202605002');
-    console.log('✅ [8/27 通过] 表头字段筛选 & 排序与【导出当前筛选 Excel】100% 同步生效验证成功');
+    console.log('✅ [8/27 通过] 表头多选筛选 & 排序与【导出当前筛选 Excel】100% 同步生效验证成功');
 
     // 9. 切换合同续期状态为【已续期/另签】
     const renToggle = await requestJson(baseUrl, 'POST', `/api/contracts/${cId2}/renewal`, {
@@ -355,11 +354,12 @@ function getFutureDateStr(offsetDays) {
     // 16~27. 默认视图筛选记忆、采购立项排序、删除清理等全链路验证
     const saveDefFilter = await requestJson(baseUrl, 'POST', '/api/settings/default-filters', {
       mode: 'contract',
-      filter: { year: '2026', status: '生效中' }
+      filter: { year: '2026', status: '生效中', col_filters: { contract_type: ['采购', '服务'] } }
     });
     assert.strictEqual(saveDefFilter.status, 200);
     const getDefFilter = await requestJson(baseUrl, 'GET', '/api/settings/default-filters');
     assert.strictEqual(getDefFilter.data.contract_filter.year, '2026');
+    assert.deepStrictEqual(getDefFilter.data.contract_filter.col_filters.contract_type, ['采购', '服务']);
 
     await requestJson(baseUrl, 'DELETE', `/api/contracts/${c3Create.data.id}`);
     await requestJson(baseUrl, 'DELETE', `/api/procurements/${procId1}`);
