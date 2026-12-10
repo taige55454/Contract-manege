@@ -19,8 +19,8 @@ const tempUploadDir = path.resolve(uploadDir, '_temp');
 
 /**
  * 智能解析数据库路径：
- * 1. 若仅存在 database.sqlite，则先复制一份为 contracts.db 再进行表结构升级与映射迁移，保留原文件不动作为安全备份；
- * 2. 若同时存在 database.sqlite 和刚生成的空白 contracts.db（<= 36KB 且无 WAL 写入），自动用旧库覆盖以便统一迁移。
+ * 1. 若仅存在 database.sqlite，先复制一份为 contracts.db 再进行表结构升级与映射迁移，保留原文件作为备份；
+ * 2. 若两者都存在，但 contracts.db 是刚生成的空库且 database.sqlite 有数据，自动用备份覆盖空库。
  */
 function resolveSmartDatabasePath() {
   if (process.env.DB_PATH) return path.resolve(process.env.DB_PATH);
@@ -32,7 +32,7 @@ function resolveSmartDatabasePath() {
   if (hasLegacy && !hasModern) {
     try {
       fs.copyFileSync(legacyPath, modernPath);
-      console.log('✅ 已自动将旧版 database.sqlite 复制升级为 contracts.db');
+      console.log('✅ 已自动将旧版 database.sqlite 复制升级至 contracts.db');
     } catch (e) {
       return legacyPath;
     }
@@ -40,9 +40,9 @@ function resolveSmartDatabasePath() {
     try {
       const legacySize = fs.statSync(legacyPath).size;
       const modernSize = fs.statSync(modernPath).size;
-      const walPath = `${modernPath}-wal`;
-      const shmPath = `${modernPath}-shm`;
-      if (legacySize > 0 && modernSize <= 36864 && legacySize > modernSize) {
+      if (legacySize > 0 && modernSize <= 36864 && legacySize >= modernSize) {
+        const shmPath = `${modernPath}-shm`;
+        const walPath = `${modernPath}-wal`;
         if (!fs.existsSync(walPath) || fs.statSync(walPath).size === 0) {
           fs.copyFileSync(legacyPath, modernPath);
           if (fs.existsSync(shmPath)) try { fs.unlinkSync(shmPath); } catch (e) {}
@@ -144,7 +144,7 @@ function formatSmartTaxRate(raw) {
   if (formattedTokens.length > 1 || hasLeadingStar) {
     return '*' + formattedTokens.join('、');
   }
-  return formattedTokens.at(0);
+  return formattedTokens[0];
 }
 
 function calcExclTaxAmount(amount, formattedTax) {
@@ -355,15 +355,13 @@ function initSqliteDriver() {
       const d = await ensureSqlJs();
       d.run(sql, params);
       const idRes = d.exec('SELECT last_insert_rowid() AS id');
-      const firstRes = idRes && idRes.at(0);
-      const firstRow = firstRes && firstRes.values && firstRes.values.at(0);
-      const lastID = (firstRow && firstRow.at(0)) || 0;
+      const lastID = idRes?.[0]?.values?.[0]?.[0] || 0;
       persistSqlJs();
       return { lastID: Number(lastID), changes: 1 };
     };
     dbGet = async (sql, params = []) => {
       const rows = await dbAll(sql, params);
-      return rows.at(0) || undefined;
+      return rows[0] || undefined;
     };
     dbAll = async (sql, params = []) => {
       const d = await ensureSqlJs();
@@ -431,7 +429,7 @@ async function ensureColumns(tableName, colsMap) {
 }
 
 /**
- * 辅助函数：从旧行记录中按多个候选字段名依次取值
+ * 辅助函数：从旧行记录中按多个候选字段名取值
  */
 function pickFirstVal(obj, keys, fallback = '') {
   if (!obj) return fallback;
@@ -445,11 +443,11 @@ function pickFirstVal(obj, keys, fallback = '') {
 
 /**
  * 智能异构数据库表结构迁移引擎：
- * 解决旧版 database.sqlite 与新版 contracts.db 表名、字段名不一致的问题：
+ * 解决旧版 database.sqlite 与新版 contracts.db 表名、字段名不一致的问题！
  * 1. 自动扫描当前库以及同目录下 database.sqlite 中的所有表名；
  * 2. 若发现旧采购表（如 procurement_projects / procurement_items / projects 等），自动通过字段别名映射导入 procurements；
  * 3. 若发现旧采购附件表（如 procurement_project_files / project_files 等），自动导入 procurement_files；
- * 4. 若发现旧版合同对方单位子表（如 counterparties / contract_parties 等）或扁平字段，自动合成 counterparties_json。
+ * 4. 若发现旧版合同对方单位子表（如 counterparties / contract_parties 等）或扁平字段，自动合成 counterparties_json！
  */
 async function migrateAllLegacySchemasAndData() {
   if (process.env.DB_PATH) return;
@@ -476,7 +474,7 @@ async function migrateAllLegacySchemasAndData() {
       } catch (e) {}
     }
 
-    // B. 迁移合同主表（当当前 contracts 表为空时，从外部旧库 contracts 迁移）
+    // B. 迁移合同主表（当当前 contracts 表为空时，从 legacy_db.contracts 迁移）
     const curContractCountRow = await dbGet('SELECT COUNT(*) AS cnt FROM contracts');
     if (Number(curContractCountRow?.cnt || 0) === 0 && tableSet.has('contracts') && schemaPrefix) {
       const oldContracts = await dbAll(`SELECT * FROM ${pfx}contracts ORDER BY id ASC`);
@@ -563,8 +561,7 @@ async function migrateAllLegacySchemasAndData() {
           if (curC) {
             let existingArr = [];
             try { existingArr = JSON.parse(curC.counterparties_json || '[]'); } catch (e) {}
-            const firstItem = existingArr.at(0);
-            const isEmpty = !existingArr.length || (existingArr.length === 1 && !firstItem?.company_name && !firstItem?.amount);
+            const isEmpty = !existingArr.length || (existingArr.length === 1 && !existingArr[0].company_name && !existingArr[0].amount);
             if (isEmpty) {
               await dbRun('UPDATE contracts SET counterparties_json = ? WHERE id = ?', [JSON.stringify(list), Number(cid)]);
             }
@@ -578,8 +575,7 @@ async function migrateAllLegacySchemasAndData() {
     for (const c of allContractsNow) {
       let arr = [];
       try { arr = JSON.parse(c.counterparties_json || '[]'); } catch (e) {}
-      const firstParty = arr.at(0);
-      const isBlank = !arr.length || (arr.length === 1 && !firstParty?.company_name && !firstParty?.amount && !firstParty?.summary);
+      const isBlank = !arr.length || (arr.length === 1 && !arr[0].company_name && !arr[0].amount && !arr[0].summary);
       if (isBlank && (c.company_name || c.party_b || c.counterparty || c.amount)) {
         const patched = [{
           company_name: pickFirstVal(c, ['company_name', 'counterparty', 'party_b', 'supplier_name'], ''),
@@ -601,7 +597,7 @@ async function migrateAllLegacySchemasAndData() {
       }
     }
 
-    // E. 迁移合同其他附件表 (contract_related_files / contract_files / related_files / contract_attachments)
+    // E. 迁移合同其他附件表 (contract_related_files / contract_files / related_files / attachments)
     const curRelFilesCount = await dbGet('SELECT COUNT(*) AS cnt FROM contract_related_files');
     if (Number(curRelFilesCount?.cnt || 0) === 0) {
       const relTables = tableNames.filter((n) => /^(contract_related_files|contract_files|related_files|contract_attachments)$/i.test(n));
@@ -624,7 +620,7 @@ async function migrateAllLegacySchemasAndData() {
       }
     }
 
-    // F. 扫描并恢复采购项目立项表（支持旧表名：procurement_projects / procurement_items / procurements / projects 等）
+    // F. 【核心】扫描并恢复采购项目立项表！
     const curProcCountRow = await dbGet('SELECT COUNT(*) AS cnt FROM procurements');
     if (Number(curProcCountRow?.cnt || 0) === 0) {
       const candidateProcTables = tableNames.filter((n) => {
@@ -752,7 +748,6 @@ async function migrateAllLegacySchemasAndData() {
               ]
             );
 
-            // 若旧采购立项行自身带有单文件或 JSON 附件字段，也自动转入 procurement_files
             const inlineFile = pickFirstVal(op, ['file_path', 'attachment_path', 'attachment', 'files_json'], '');
             if (inlineFile) {
               try {
@@ -778,7 +773,7 @@ async function migrateAllLegacySchemasAndData() {
       }
     }
 
-    // G. 扫描并恢复采购立项附件子表（如 procurement_project_files / project_files / procurement_attachments 等）
+    // G. 扫描并恢复采购立项附件子表
     const curProcFilesCount = await dbGet('SELECT COUNT(*) AS cnt FROM procurement_files');
     if (Number(curProcFilesCount?.cnt || 0) === 0) {
       const candidateProcFileTables = tableNames.filter((n) => {
@@ -809,10 +804,10 @@ async function migrateAllLegacySchemasAndData() {
   try {
     await dbRun('PRAGMA foreign_keys = OFF');
 
-    // 第 1 步：先扫描当前正在使用的数据库文件内部是否有旧名字的表（针对已把 database.sqlite 改名为 contracts.db 的情况）
+    // 第 1 步：先扫描当前数据库文件内部是否有旧名字的表
     await migrateFromSchema('');
 
-    // 第 2 步：如果当前库里的 contracts 或 procurements 仍为空，继续扫描同目录及项目根目录下的 database.sqlite
+    // 第 2 步：若 contracts 或 procurements 仍为空，继续扫描同目录及项目根目录下的 database.sqlite
     const cCnt = Number((await dbGet('SELECT COUNT(*) AS cnt FROM contracts'))?.cnt || 0);
     const pCnt = Number((await dbGet('SELECT COUNT(*) AS cnt FROM procurements'))?.cnt || 0);
 
@@ -1137,15 +1132,15 @@ function extractYearFromRecord(dateStr, noStr, createdAtStr) {
   const d = String(dateStr || '').trim();
   if (/^\d{4}/.test(d)) return d.slice(0, 4);
   const noMatch = String(noStr || '').match(/(20\d{2})/);
-  if (noMatch) return noMatch.at(1);
+  if (noMatch) return noMatch[1];
   const cMatch = String(createdAtStr || '').match(/(20\d{2})/);
-  if (cMatch) return cMatch.at(1);
+  if (cMatch) return cMatch[1];
   return String(new Date().getFullYear());
 }
 
 function extractTrailingNumber(noStr) {
   const m = String(noStr || '').match(/(\d+)(?!.*\d)/);
-  return m ? parseInt(m.at(1), 10) : 999999;
+  return m ? parseInt(m[1], 10) : 999999;
 }
 
 function buildContractFolderBase(seqNo, contractNo, contractName) {
@@ -1340,7 +1335,7 @@ function rCreated(row) {
   return row ? row.created_at : '';
 }
 
-// ==================== 6. 系统设置与智能编号生成 API ====================
+// ==================== 6. 系统设置 API ====================
 let lastExpiryCheckDate = '';
 
 app.get('/api/settings/our-entity', async (req, res) => {
@@ -1427,10 +1422,10 @@ function formatDateSegment(dateStr, formatType) {
 }
 
 /**
- * 智能生成下一个合同/立项编号：
- * - 当配置了 prefix / mid / datePart（如 HT-ABC-202612）时，严格匹配当前周期前缀 headStr，
- *   确保进入新月份（如 12 月）或新日期未录过数据时，严格从 001 开始编号！
- * - 仅当无任何前缀与日期段（纯数字流水）时，才按末尾数字顺延。
+ * 智能编号生成函数：
+ * 1. 当配置了固定前缀或日期段（如 YYYYMM / YYYYMMDD）时，严格匹配当前周期前缀 headStr（如 HT-ABC-202612），
+ *    若当月/当日尚未录入过任何记录，则精准从 001 开始，绝不跨月串号！
+ * 2. 仅当没有任何前缀与日期段（纯数字流水模式）时，才按年度/全局最大尾号递增。
  */
 async function generateNextFormattedNo(tableName, noCol, dateCol, rule, targetDateStr, customMid) {
   const dateNorm = normalizeSmartDate(targetDateStr) || getLocalTodayStr();
@@ -1463,7 +1458,6 @@ async function generateNextFormattedNo(tableName, noCol, dateCol, rule, targetDa
     const noVal = String(r.no || '').trim();
     if (!noVal) continue;
 
-    // 1. 若存在前缀或日期段（headStr 非空），严格匹配当前周期前缀，不跨月/跨日误抓历史尾号
     if (headStr) {
       if (noVal.startsWith(headStr)) {
         const rest = suffix && noVal.endsWith(suffix)
@@ -1471,17 +1465,16 @@ async function generateNextFormattedNo(tableName, noCol, dateCol, rule, targetDa
           : noVal.slice(headStr.length);
         const m = rest.match(/^(\d+)/);
         if (m) {
-          const n = parseInt(m.at(1), 10);
+          const n = parseInt(m[1], 10);
           if (!isNaN(n) && n > maxSeq) maxSeq = n;
         }
       }
       continue;
     }
 
-    // 2. 仅当没有任何前缀与日期段（headStr 为空，纯数字流水号模式）时，提取末尾数字顺延
     const tailMatch = noVal.match(/(\d+)(?!.*\d)/);
     if (tailMatch) {
-      const tailStr = tailMatch.at(1);
+      const tailStr = tailMatch[1];
       const numVal = parseInt(
         tailStr.length > digits + 2 ? tailStr.slice(-digits) : tailStr,
         10
@@ -1848,8 +1841,8 @@ async function queryFilteredContracts(query = {}) {
 
   if (colSortBy) {
     list.sort((a, b) => {
-      const va = (extractContractColValuesServer(a, colSortBy).at(0) || '');
-      const vb = (extractContractColValuesServer(b, colSortBy).at(0) || '');
+      const va = (extractContractColValuesServer(a, colSortBy)[0] || '');
+      const vb = (extractContractColValuesServer(b, colSortBy)[0] || '');
       return String(va).localeCompare(String(vb), 'zh-CN', { numeric: true }) * colSortDir;
     });
   } else {
@@ -1922,8 +1915,8 @@ async function queryFilteredProcurements(query = {}) {
 
   if (colSortBy) {
     list.sort((a, b) => {
-      const va = (extractProcColValuesServer(a, colSortBy).at(0) || '');
-      const vb = (extractProcColValuesServer(b, colSortBy).at(0) || '');
+      const va = (extractProcColValuesServer(a, colSortBy)[0] || '');
+      const vb = (extractProcColValuesServer(b, colSortBy)[0] || '');
       return String(va).localeCompare(String(vb), 'zh-CN', { numeric: true }) * colSortDir;
     });
   } else {
@@ -1969,8 +1962,8 @@ function buildContractWorksheet(contractsList) {
     { s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }
   ];
 
-  const leftMergeCols = Array.from({ length: 9 }, (_, idx) => idx);
-  const rightMergeCols = Array.from({ length: 3 }, (_, idx) => idx + 30);
+  const leftMergeCols = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const rightMergeCols = [30, 31, 32];
 
   let currentRow = 2;
   const rowMeta = [];
@@ -1992,16 +1985,14 @@ function buildContractWorksheet(contractsList) {
     let procFolderRel = '';
     if (c.linked_procurement) {
       if (c.linked_procurement.files && c.linked_procurement.files.length > 0) {
-        const firstProcFile = c.linked_procurement.files.at(0);
-        procFolderRel = path.posix.dirname(`uploads/${firstProcFile.file_path}`.replace(/\\/g, '/'));
+        procFolderRel = path.posix.dirname(`uploads/${c.linked_procurement.files[0].file_path}`.replace(/\\/g, '/'));
       } else {
         procFolderRel = `uploads/procurement/${buildProcFolderName(c.linked_procurement.seq_no, c.linked_procurement.procurement_no, c.linked_procurement.project_name)}`;
       }
     }
     let relFolderRel = '';
     if (c.related_files && c.related_files.length > 0) {
-      const firstRelFile = c.related_files.at(0);
-      relFolderRel = path.posix.dirname(`uploads/${firstRelFile.file_path}`.replace(/\\/g, '/'));
+      relFolderRel = path.posix.dirname(`uploads/${c.related_files[0].file_path}`.replace(/\\/g, '/'));
     }
 
     const renewalTag = Number(c.need_renewal) === 1 ? ` [${getContractRenewalTagLabel(c)}]` : '';
@@ -2069,9 +2060,8 @@ function buildContractWorksheet(contractsList) {
 
   const rowsHeights = [{ hpt: 34 }, { hpt: 28 }];
   for (let i = 2; i < aoa.length; i++) {
-    const rowData = aoa.at(i) || [];
-    const summaryText = String(rowData.at(9) || '');
-    const remarkText = String(rowData.at(29) || '');
+    const summaryText = String(aoa[i][9] || '');
+    const remarkText = String(aoa[i][29] || '');
     const lines = Math.max(
       1,
       summaryText.split('\n').length,
@@ -2088,15 +2078,15 @@ function buildContractWorksheet(contractsList) {
     ws[titleRef].s = makeCellStyle({ bold: true, sz: 15, color: 'FFFFFF', fill: '1E3A8A' });
 
     const headRef = XLSX.utils.encode_cell({ r: 1, c });
-    if (!ws[headRef]) ws[headRef] = { t: 's', v: headers.at(c) };
+    if (!ws[headRef]) ws[headRef] = { t: 's', v: headers[c] };
     ws[headRef].s = makeCellStyle({ bold: true, sz: 10, color: '1E293B', fill: 'E2E8F0' });
   }
 
-  const leftAlignCols = new Set(Array.of(2, 9, 10, 14, 16, 29));
-  const moneyCols = new Set(Array.of(18, 19, 23, 26));
+  const leftAlignCols = new Set([2, 9, 10, 14, 16, 29]);
+  const moneyCols = new Set([18, 19, 23, 26]);
 
   for (let r = 2; r < aoa.length; r++) {
-    const meta = rowMeta.at(r - 2);
+    const meta = rowMeta[r - 2];
     const bg = meta.isZebra ? 'F8FAFC' : 'FFFFFF';
 
     for (let c = 0; c < headers.length; c++) {
@@ -2163,8 +2153,7 @@ function buildProcurementWorksheet(procList) {
   procList.forEach((p, idx) => {
     let procFolderRel = '';
     if (p.files && p.files.length > 0) {
-      const firstFile = p.files.at(0);
-      procFolderRel = path.posix.dirname(`uploads/${firstFile.file_path}`.replace(/\\/g, '/'));
+      procFolderRel = path.posix.dirname(`uploads/${p.files[0].file_path}`.replace(/\\/g, '/'));
     }
     const contractScanRel = p.linked_contract?.attachment_path
       ? `uploads/${p.linked_contract.attachment_path}`.replace(/\\/g, '/')
@@ -2220,14 +2209,14 @@ function buildProcurementWorksheet(procList) {
     ws[titleRef].s = makeCellStyle({ bold: true, sz: 15, color: 'FFFFFF', fill: '4C1D95' });
 
     const headRef = XLSX.utils.encode_cell({ r: 1, c });
-    if (!ws[headRef]) ws[headRef] = { t: 's', v: headers.at(c) };
+    if (!ws[headRef]) ws[headRef] = { t: 's', v: headers[c] };
     ws[headRef].s = makeCellStyle({ bold: true, sz: 10, color: '1E293B', fill: 'EDE9FE' });
   }
 
-  const procLeftAlignCols = new Set(Array.of(2, 12, 16));
+  const procLeftAlignCols = new Set([2, 12, 16]);
 
   for (let r = 2; r < aoa.length; r++) {
-    const meta = rowMeta.at(r - 2);
+    const meta = rowMeta[r - 2];
     const bg = meta.isZebra ? 'F8FAFC' : 'FFFFFF';
     for (let c = 0; c < headers.length; c++) {
       const ref = XLSX.utils.encode_cell({ r, c });
@@ -2342,8 +2331,8 @@ async function storeContractUploadedFiles(contractId, filesObj) {
   if (!row) return;
   const baseName = buildContractFolderBase(row.seq_no || 'TEMP', row.contract_no, row.contract_name);
 
-  if (filesObj?.attachment && filesObj.attachment.length > 0) {
-    const f = filesObj.attachment.at(0);
+  if (filesObj?.attachment?.[0]) {
+    const f = filesObj.attachment[0];
     if (row.attachment_path) safeUnlink(path.join(uploadDir, row.attachment_path));
     const ext = path.extname(decodeFilename(f.originalname)) || '.pdf';
     const newRel = `${baseName}${ext}`;
@@ -2375,8 +2364,8 @@ async function storeContractUploadedFiles(contractId, filesObj) {
 }
 
 /**
- * 双向同步合同与采购立项关联：
- * 当解绑或改绑时，仅清空原立项的 contract_id 与自动带入的合同号，保留原立项的 has_contract（是否签合同）状态不变！
+ * 双向同步合同与采购立项的关联关系：
+ * 解绑旧立项时仅清空 contract_id 与自动带入的合同号，保留立项原本的 has_contract 状态不变
  */
 async function syncBidirectionalContractProcurement(contractId, contractNo, newProcId) {
   await dbRun(
@@ -2620,7 +2609,8 @@ app.delete('/api/contracts/:id/related-files/:fileId', async (req, res) => {
 });
 
 /**
- * 合同侧解除立项绑定：保留立项原有的 has_contract 状态不变，仅清空关联 ID 与同步合同号
+ * 合同侧解绑关联采购立项：
+ * 仅解除绑定关系，保留立项原本的 has_contract（是否签合同）状态不变
  */
 app.post('/api/contracts/:id/unbind-procurement', async (req, res) => {
   const id = Number(req.params.id);
@@ -2848,7 +2838,8 @@ app.delete('/api/procurements/:id/files/:fileId', async (req, res) => {
 });
 
 /**
- * 采购立项侧解除合同绑定：保留立项原有的 has_contract 状态不变，仅清空关联 ID 与同步合同号
+ * 采购立项侧解绑关联合同：
+ * 仅解除具体合同绑定，保留立项原本的 has_contract（是否签合同）状态不变
  */
 app.post('/api/procurements/:id/unbind-contract', async (req, res) => {
   const id = Number(req.params.id);
